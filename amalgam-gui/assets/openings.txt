@@ -1,0 +1,9 @@
+# Saved openings: one setup line per side, in placement order (DEC-039).
+# A "# name" line names the line that follows. Lines use the engine's setup
+# notation ("0S:" Squares, "0C:" Circles). Users may add their own in
+# openings.txt in the Amalgam config folder; every opening is validated
+# against the engine before it can be offered (SET-08).
+# Standard (SETUP-001)
+0S: aG(2,-7) pG(1,-8) pG(3,-8) aG(2,-9) jG(5,-7) jG(5,-8) rG(4,-8) rG(4,-9)
+# Standard (SETUP-001)
+0C: aG(-2,7) pG(-1,8) pG(-3,8) aG(-2,9) jG(-5,7) jG(-5,8) rG(-4,8) rG(-4,9)

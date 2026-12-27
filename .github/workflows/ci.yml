@@ -1,0 +1,212 @@
+name: CI
+
+# This workflow exists specifically so that "does it compile" and "do the
+# tests actually pass" are never again a claim someone has to take on
+# faith. Every push and pull request gets a real answer from a real
+# compiler, automatically -- see the "Process and verification" section
+# of AGENTS.md for the incident that made this non-negotiable.
+#
+# Every job except `msrv` pins one Rust version: the newest that a chat
+# agent can install from Ubuntu's packages (scripts/setup-toolchain.sh).
+# With `stable`, CI could fail on a new lint that no session could
+# reproduce. To move the pin, change it here, in setup-toolchain.sh and
+# in check.sh together.
+#
+# Every cargo invocation below passes --locked: without it, a manifest
+# change that's inconsistent with the committed Cargo.lock is silently
+# re-resolved instead of failing, which can quietly pull in a different
+# (if semver-compatible) dependency tree than whatever a contributor
+# actually tested locally. --locked makes that a hard CI failure instead.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fmt:
+    name: Formatting
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Rust with rustfmt
+        uses: dtolnay/rust-toolchain@1.97.1
+        with:
+          components: rustfmt
+      - run: cargo fmt --all -- --check
+
+  # The engine, client, scenarios, sim, AI, and CLI crates have no
+  # native/windowing dependencies, so they check and test on a plain
+  # Ubuntu runner with no extra setup. This job is the one that matters
+  # most: it covers the crate that must never ship broken.
+  check-and-test:
+    name: Check & test (engine / client / scenarios / sim / ai / cli)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@1.97.1
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo check
+        run: cargo check --workspace --exclude amalgam-gui --locked
+      - name: cargo test
+        run: cargo test --workspace --exclude amalgam-gui --locked
+
+  # `rust-version = "1.75"` in the workspace manifest is a promise, not
+  # just documentation -- this job is what actually keeps it true for the
+  # crates it applies to. (It does NOT cover amalgam-gui: that crate
+  # overrides its own `rust-version` and is checked against the pinned
+  # toolchain in the job below -- see that crate's Cargo.toml for why. Before
+  # this job existed, the 1.75 claim was never verified by anything, for
+  # any crate, and was in fact already false for the GUI.)
+  #
+  # This job is deliberately a plain `cargo check`, never `cargo test` or
+  # `--all-targets`: amalgam-sim's own library code has no MSRV ceiling
+  # (verified: `cargo check -p amalgam-sim` succeeds on 1.75), but its
+  # `benches/` pull in `criterion`, whose transitive dependencies have
+  # each independently raised their own MSRV past 1.75 since -- see that
+  # crate's Cargo.toml for specifics. Plain `cargo check` never needs
+  # dev-dependencies resolved at all, so this stays a true, unqualified
+  # 1.75 guarantee for every crate it covers rather than a guarantee with
+  # an asterisk on one of them.
+  msrv:
+    name: MSRV (1.75) check (engine / client / scenarios / sim / ai / cli)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Rust 1.75
+        uses: dtolnay/rust-toolchain@1.75.0
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo check on the declared MSRV
+        run: cargo check --workspace --exclude amalgam-gui --locked
+
+  # The GUI pulls in a native windowing stack (eframe/winit), so it needs
+  # a couple of system packages and gets its own job. If this job and the
+  # one above disagree about whether something compiles, trust this one
+  # for GUI-specific code and the one above for everything else.
+  #
+  # This intentionally checks against the pinned toolchain, not the
+  # workspace's 1.75 floor: amalgam-gui's own Cargo.toml declares a higher
+  # `rust-version` because at least one of its transitive dependencies
+  # (smithay-clipboard 0.7.3, pinned in Cargo.lock) requires Cargo's
+  # `edition2024` feature, unavailable before Rust 1.85 -- confirmed by
+  # actually trying to resolve this crate's dependencies on 1.75, which
+  # fails outright before compiling anything. Cargo.lock is committed, so
+  # the dependency tree only moves when someone updates it; if an update
+  # needs a newer compiler, move the pin.
+  check-gui:
+    name: Check GUI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@1.97.1
+      - uses: Swatinem/rust-cache@v2
+      - name: Install native GUI build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libgtk-3-dev \
+            libxkbcommon-dev \
+            libwayland-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libspeechd-dev
+      - name: cargo check
+        run: cargo check -p amalgam-gui --locked
+      - name: cargo test
+        run: cargo test -p amalgam-gui --locked
+
+  # verify_board_geometry.py cross-checks amalgam-gui/assets/Board.svg's
+  # actual rendered geometry against amalgam-engine's board.rs coordinate
+  # constants (GOLDEN_COORDS/STANDARD_COORDS, ultimately sourced from the
+  # upstream JS reference via extract_board_data.py). The SVG art and the
+  # engine constants are edited by hand, independently of each other, and
+  # nothing else catches them drifting apart. This script already existed
+  # and already passes -- it just wasn't run by anything before this job.
+  # Python-stdlib only (xml.etree, pathlib, re, math), so this doesn't
+  # need the native GUI toolchain check-gui/lint-gui install below.
+  board-geometry:
+    name: Board geometry (SVG vs engine constants)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: python3 amalgam-gui/verify_board_geometry.py
+
+  # This is a real gate, not a report. If it ever goes red, fix the lint
+  # or add a specific, commented `#[allow(...)]` at the call site --
+  # don't loosen this job to make it pass. The clippy version is pinned
+  # with the rest of the toolchain (top of this file), so a new lint
+  # arrives only when someone moves the pin, and is fixed then.
+  # `--all-targets` covers amalgam-sim's benches too, which is fine here
+  # because the pinned version is far above 1.75 -- see the msrv job's
+  # comment for why the same flag would not be safe to add there.
+  lint:
+    name: Clippy (engine / client / scenarios / sim / ai / cli)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Rust with clippy
+        uses: dtolnay/rust-toolchain@1.97.1
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --workspace --exclude amalgam-gui --all-targets --locked -- -D warnings
+
+  # Compiles amalgam-sim's benches without running criterion's full
+  # statistical sampling -- that's slow and noisy on a shared runner and
+  # isn't what this job exists to catch; a bench that fails to build is
+  # the actual regression worth gating on. A new, initially-modest job
+  # like this one is exactly what AMALGAM_AI_IMPLEMENTATION_PLAN.md
+  # Section 27 asks for when it says adding `criterion` is in scope for
+  # this phase, not an afterthought once search exists -- consistent with
+  # how lint-gui itself started this way before graduating to the fuller
+  # gate it is now.
+  bench-check:
+    name: Benches compile (sim)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@1.97.1
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo check --benches
+        run: cargo check -p amalgam-sim --benches --locked
+
+  # amalgam-gui's clippy baseline is now established (it couldn't be
+  # checked in the environment this workflow was originally written in --
+  # see AGENTS.md's "Process and verification" -- but has since actually
+  # been run: it needed a handful of fixes, plus one targeted
+  # `#[allow(clippy::excessive_precision)]` on the machine-generated
+  # `board_visual` module, since that module's float literals are exact
+  # SVG-extracted geometry and truncating them would be truncating real
+  # data, not a style fix). This is now a real gate like the job above,
+  # not a report -- kept as its own job rather than folded into the one
+  # above purely so the fast, dependency-free lint job above doesn't have
+  # to install the native GUI toolchain too.
+  lint-gui:
+    name: Clippy GUI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Rust with clippy
+        uses: dtolnay/rust-toolchain@1.97.1
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Install native GUI build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libgtk-3-dev \
+            libxkbcommon-dev \
+            libwayland-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libspeechd-dev
+      - run: cargo clippy -p amalgam-gui --all-targets --locked -- -D warnings

@@ -1,0 +1,20 @@
+{
+  "name": "swap",
+  "description": "A Portal can swap with a friendly Ruby on a golden coordinate.",
+  "current_side": "square",
+  "square": {
+    "portal": [
+      [
+        6,
+        6
+      ]
+    ],
+    "ruby": [
+      [
+        0,
+        0
+      ]
+    ]
+  },
+  "circle": {}
+}

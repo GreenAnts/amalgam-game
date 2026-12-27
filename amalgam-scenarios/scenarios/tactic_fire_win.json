@@ -1,0 +1,25 @@
+{
+  "name": "tactic_fire_win",
+  "description": "Two Rubies side by side: one step opens a Fire along the diagonal that takes Circle's only piece, so the turn wins in two actions.",
+  "current_side": "square",
+  "square": {
+    "ruby": [
+      [
+        0,
+        0
+      ],
+      [
+        1,
+        0
+      ]
+    ]
+  },
+  "circle": {
+    "pearl": [
+      [
+        3,
+        3
+      ]
+    ]
+  }
+}

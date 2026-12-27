@@ -1,0 +1,24 @@
+[package]
+name = "amalgam-gui"
+version = "0.1.0"
+edition = "2021"
+# Deliberately NOT `rust-version.workspace = true`: the workspace default
+# (1.75) does not build this crate. smithay-clipboard 0.7.3 (pulled in
+# transitively, pinned exactly in Cargo.lock) requires Cargo's
+# `edition2024` feature, unavailable before 1.85 -- confirmed by actually
+# trying to resolve this crate's dependencies on 1.75, which fails before
+# compiling anything, not just a theoretical concern. 1.91 is not a
+# bisected true minimum, and CI (see check-gui in ci.yml) does not test it:
+# that job builds with the pinned toolchain.
+rust-version = "1.91"
+description = "Thin desktop client for the Amalgam rules engine"
+
+[dependencies]
+amalgam-engine = { path = "../amalgam-engine" }
+amalgam-client = { path = "../amalgam-client" }
+amalgam-cli = { path = "../amalgam-cli" }
+eframe = "0.29"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[build-dependencies]
+quick-xml = "0.41"

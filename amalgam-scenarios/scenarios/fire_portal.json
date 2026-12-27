@@ -1,0 +1,31 @@
+{
+  "name": "fire_portal",
+  "description": "An adjacent Void amplifies a westward Fire through an enemy Portal.",
+  "current_side": "square",
+  "square": {
+    "ruby": [
+      [
+        0,
+        0
+      ],
+      [
+        1,
+        0
+      ]
+    ],
+    "void": [
+      [
+        -1,
+        0
+      ]
+    ]
+  },
+  "circle": {
+    "portal": [
+      [
+        -2,
+        0
+      ]
+    ]
+  }
+}

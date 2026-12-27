@@ -1,0 +1,33 @@
+{
+  "version": 2,
+  "rules_id": "standard-v1",
+  "initial": {
+    "name": "elimination_win",
+    "description": "Square moves a second Ruby in to complete a firing pair, then fires in the same turn to eliminate Circle's only piece.",
+    "current_side": "square",
+    "square": {
+      "ruby": [
+        [
+          0,
+          0
+        ],
+        [
+          2,
+          0
+        ]
+      ]
+    },
+    "circle": {
+      "pearl": [
+        [
+          3,
+          0
+        ]
+      ]
+    }
+  },
+  "history": [
+    "1S:rG(2,0)~(1,0)#F(0,0)(1,0)!pG(3,0)"
+  ],
+  "final_position_hash": 6420548583292599357
+}

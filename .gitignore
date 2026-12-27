@@ -1,0 +1,20 @@
+/target
+**/target
+Cargo.lock.bak
+
+# extract_board_data.py's generated output (paste its content into board.rs
+# by hand; don't commit the intermediate file)
+amalgam-engine/board_data.rs
+
+# Editor/IDE noise
+.vscode/
+.idea/
+*.swp
+
+# OS noise
+.DS_Store
+Thumbs.db
+
+# Patch files and archives passed between chat sessions and the owner.
+*.patch
+*.tar.gz

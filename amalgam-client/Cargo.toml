@@ -1,0 +1,10 @@
+[package]
+name = "amalgam-client"
+version = "0.1.0"
+edition = "2021"
+rust-version.workspace = true
+license.workspace = true
+description = "Shared client-facing Amalgam engine contract"
+
+[dependencies]
+amalgam-engine = { path = "../amalgam-engine" }

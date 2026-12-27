@@ -1,0 +1,28 @@
+# Architecture: dependency direction and durable project rules are defined in AGENTS.md.
+[workspace]
+members = [
+    "amalgam-engine",
+    "amalgam-client",
+    "amalgam-scenarios",
+    "amalgam-sim",
+    "amalgam-ai",
+    "amalgam-cli",
+    "amalgam-gui",
+]
+resolver = "2"
+
+[workspace.package]
+# Verified on Rust 1.75 (see the msrv job in ci.yml, a plain `cargo check`)
+# for the library and binary code of every crate except amalgam-gui,
+# which overrides this with its own, higher `rust-version` and is checked
+# against CI's pinned toolchain instead: at least one of its transitive dependencies
+# requires a Cargo feature 1.75 doesn't have, confirmed by actually
+# trying -- see that crate's Cargo.toml for the specifics. A committed
+# Cargo.lock remains the more reliable day-to-day guard for amalgam-gui
+# specifically, since its dependency tree (eframe/winit and friends)
+# moves faster than this workspace's release cadence; see "Process and
+# verification" in AGENTS.md.
+rust-version = "1.75"
+# The code is AGPL-3.0-or-later (see LICENSE). The game's own design is CC BY-SA 4.0
+# (LICENSE-CC-BY-SA-4.0); that is not a code license, so it is not named here.
+license = "AGPL-3.0-or-later"

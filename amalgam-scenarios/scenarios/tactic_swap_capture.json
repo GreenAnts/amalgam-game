@@ -1,0 +1,33 @@
+{
+  "name": "tactic_swap_capture",
+  "description": "A Portal swaps with a friendly piece on a golden coordinate wherever it stands: swapping with the Ruby at (0,0) puts the Ruby beside the Pearl at (7,5), which it takes on arrival. No step reaches that far.",
+  "current_side": "square",
+  "square": {
+    "portal": [
+      [
+        6,
+        6
+      ]
+    ],
+    "ruby": [
+      [
+        0,
+        0
+      ]
+    ]
+  },
+  "circle": {
+    "pearl": [
+      [
+        7,
+        5
+      ]
+    ],
+    "ruby": [
+      [
+        -8,
+        -2
+      ]
+    ]
+  }
+}

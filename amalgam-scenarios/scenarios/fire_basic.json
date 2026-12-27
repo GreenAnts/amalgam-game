@@ -1,0 +1,25 @@
+{
+  "name": "fire_basic",
+  "description": "Two adjacent friendly Rubies fire east toward the first enemy.",
+  "current_side": "square",
+  "square": {
+    "ruby": [
+      [
+        0,
+        0
+      ],
+      [
+        1,
+        0
+      ]
+    ]
+  },
+  "circle": {
+    "pearl": [
+      [
+        3,
+        0
+      ]
+    ]
+  }
+}

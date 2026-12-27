@@ -1,0 +1,12 @@
+[package]
+name = "amalgam-cli"
+version = "0.1.0"
+edition = "2021"
+rust-version.workspace = true
+license.workspace = true
+description = "Standalone command-line client for the Amalgam rules engine"
+
+[dependencies]
+amalgam-client = { path = "../amalgam-client" }
+amalgam-engine = { path = "../amalgam-engine" }
+amalgam-scenarios = { path = "../amalgam-scenarios" }

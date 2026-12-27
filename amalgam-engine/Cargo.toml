@@ -1,0 +1,13 @@
+[package]
+name = "amalgam-engine"
+version = "0.1.0"
+edition = "2021"
+rust-version.workspace = true
+license.workspace = true
+description = "Rules engine for Amalgam: board setup, movement, attacks, abilities, turn sequencing, win detection, notation, and the reversible position search builds on. No AI/UI here by design."
+
+[lib]
+name = "amalgam_engine"
+path = "src/lib.rs"
+
+[dependencies]

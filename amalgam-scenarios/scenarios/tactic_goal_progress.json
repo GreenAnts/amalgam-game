@@ -1,0 +1,33 @@
+{
+  "name": "tactic_goal_progress",
+  "description": "Nothing can be taken and nothing is forced: the quiet plan is to advance the Void toward its goal. Each Void is eight steps from its goal, and the position is its own image under a half turn about the centre.",
+  "current_side": "square",
+  "square": {
+    "ruby": [
+      [
+        -6,
+        -2
+      ]
+    ],
+    "void": [
+      [
+        2,
+        -2
+      ]
+    ]
+  },
+  "circle": {
+    "ruby": [
+      [
+        6,
+        2
+      ]
+    ],
+    "void": [
+      [
+        -2,
+        2
+      ]
+    ]
+  }
+}

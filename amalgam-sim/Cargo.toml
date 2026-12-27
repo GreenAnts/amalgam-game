@@ -1,0 +1,44 @@
+[package]
+name = "amalgam-sim"
+version = "0.1.0"
+edition = "2021"
+rust-version.workspace = true
+license.workspace = true
+description = "Deterministic headless match runner for amalgam-engine: scripted/random players, bulk self-play, and performance benchmarks. A precondition for AI work (see AMALGAM_AI_IMPLEMENTATION_PLAN.md Section 28), not part of it."
+
+[dependencies]
+# amalgam-engine stays dependency-free on purpose (see AGENTS.md); the
+# randomness a *player policy* needs lives here instead, one layer up,
+# same as every other engine-adjacent concern this workspace keeps out of
+# the engine itself.
+amalgam-engine = { path = "../amalgam-engine" }
+rand = "0.8"
+# ChaCha8Rng specifically, not rand::rngs::StdRng: StdRng's algorithm is
+# not guaranteed stable across `rand` releases, which would silently break
+# "the same seed reproduces the same game" on a future `rand` upgrade.
+# ChaCha8 has a specified, versioned algorithm instead -- the standard
+# recommendation in the `rand` ecosystem for reproducible simulation.
+rand_chacha = "0.3"
+
+[dev-dependencies]
+amalgam-scenarios = { path = "../amalgam-scenarios" }
+# Dev-dependency only (benches/ and tests/), never a dependency of the
+# published library -- which matters here specifically: criterion's own
+# MSRV is comfortably below 1.75, but its transitive `clap` dependency has
+# since started requiring Cargo's `edition2024` feature (unavailable
+# before 1.85), confirmed by actually trying to resolve and build it under
+# Rust 1.75, the same way amalgam-gui's own rust-version comment documents
+# an identical smithay-clipboard situation. This is why `cargo check` (no
+# dev-deps needed) is what the msrv job runs, while `cargo test` (which
+# does need them) only ever runs on `stable` in this workspace's CI --
+# see ci.yml. amalgam-sim's own library code has no such ceiling: `cargo
+# check -p amalgam-sim` succeeds on 1.75 today, verified, not assumed.
+criterion = "0.5"
+
+[[bench]]
+name = "engine_throughput"
+harness = false
+
+[[bench]]
+name = "simulation_throughput"
+harness = false

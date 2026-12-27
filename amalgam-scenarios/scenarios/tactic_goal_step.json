@@ -1,0 +1,33 @@
+{
+  "name": "tactic_goal_step",
+  "description": "Square's Void is one step from Square's goal at (0,6): stepping onto it wins on the spot, and no other action does.",
+  "current_side": "square",
+  "square": {
+    "ruby": [
+      [
+        -3,
+        2
+      ]
+    ],
+    "void": [
+      [
+        0,
+        5
+      ]
+    ]
+  },
+  "circle": {
+    "pearl": [
+      [
+        8,
+        0
+      ]
+    ],
+    "ruby": [
+      [
+        5,
+        -3
+      ]
+    ]
+  }
+}

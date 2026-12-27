@@ -1,0 +1,25 @@
+{
+  "name": "sap",
+  "description": "Two aligned Ambers create a Sap line through an enemy Ruby.",
+  "current_side": "square",
+  "square": {
+    "amber": [
+      [
+        0,
+        1
+      ],
+      [
+        0,
+        5
+      ]
+    ]
+  },
+  "circle": {
+    "ruby": [
+      [
+        0,
+        3
+      ]
+    ]
+  }
+}

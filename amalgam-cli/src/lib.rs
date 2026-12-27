@@ -1,0 +1,927 @@
+use amalgam_client::{ActionIntent, ActionKind, EngineClient, EngineError, EngineMode, GamePhase};
+use amalgam_engine::{Coord, PieceKind, Side};
+use amalgam_scenarios::{
+    builtin_names, from_game_state, load_named, require_save_point, write_game_to_path,
+    write_to_path, SavedGame, ScenarioDocument,
+};
+use std::path::Path;
+
+const MAX_INPUT_HISTORY: usize = 500;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CliEffect {
+    #[default]
+    None,
+    ClearInteraction,
+    SwitchMode(EngineMode),
+    Quit,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CliResponse {
+    pub messages: Vec<String>,
+    pub effect: CliEffect,
+}
+
+impl CliResponse {
+    pub fn message(mut self, message: impl Into<String>) -> Self {
+        self.messages.push(message.into());
+        self
+    }
+
+    pub fn with_effect(mut self, effect: CliEffect) -> Self {
+        self.effect = effect;
+        self
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CliSession {
+    input_history: Vec<String>,
+    scenario_name: String,
+    initial_scenario: Option<ScenarioDocument>,
+    history_anchor: usize,
+    pending_notation: Option<String>,
+}
+
+impl CliSession {
+    pub fn standard() -> Result<Self, String> {
+        let initial_scenario = load_named("standard").map_err(|err| err.to_string())?;
+        let scenario_name = initial_scenario.name.clone();
+        Ok(Self {
+            input_history: Vec::new(),
+            scenario_name,
+            initial_scenario: Some(initial_scenario),
+            history_anchor: 0,
+            pending_notation: None,
+        })
+    }
+
+    pub fn setup() -> Self {
+        Self {
+            input_history: Vec::new(),
+            scenario_name: "setup".to_owned(),
+            initial_scenario: None,
+            history_anchor: 0,
+            pending_notation: None,
+        }
+    }
+
+    pub fn input_history(&self) -> &[String] {
+        &self.input_history
+    }
+
+    /// Whether the next line sent to `execute` will be interpreted as a
+    /// y/n answer to a pending notation confirmation rather than as a
+    /// new command. Exists so a caller with its own separate input
+    /// surface -- the board in `amalgam-gui`, in particular -- can tell
+    /// there's an unresolved prompt and hold off on anything that would
+    /// let the two surfaces disagree about what's about to happen (see
+    /// review finding C-11: before this existed, nothing outside this
+    /// module could even ask).
+    pub fn awaiting_confirmation(&self) -> bool {
+        self.pending_notation.is_some()
+    }
+
+    pub fn execute(&mut self, raw: &str, engine: &mut dyn EngineClient) -> CliResponse {
+        let line = raw.trim();
+        if line.is_empty() {
+            return CliResponse::default();
+        }
+
+        self.input_history.push(line.to_owned());
+        if self.input_history.len() > MAX_INPUT_HISTORY {
+            let excess = self.input_history.len() - MAX_INPUT_HISTORY;
+            self.input_history.drain(..excess);
+        }
+
+        if self.pending_notation.is_some() {
+            return self.execute_pending_notation(line, engine);
+        }
+
+        if let Some(command) = line.strip_prefix(':') {
+            self.execute_command(command.trim(), engine)
+        } else {
+            self.execute_notation(line, engine)
+        }
+    }
+
+    fn execute_pending_notation(
+        &mut self,
+        input: &str,
+        engine: &mut dyn EngineClient,
+    ) -> CliResponse {
+        match input.to_ascii_lowercase().as_str() {
+            "y" | "yes" => {
+                let Some(record) = self.pending_notation.take() else {
+                    return CliResponse::default().message("No notation is awaiting confirmation.");
+                };
+                match engine.submit_notation(&record) {
+                    Ok(result) => {
+                        let mut response = CliResponse::default()
+                            .message(result.message)
+                            .with_effect(CliEffect::ClearInteraction);
+                        if engine.view().phase == GamePhase::GameOver {
+                            response.messages.push("Game over.".to_owned());
+                        }
+                        response
+                    }
+                    Err(error) => {
+                        CliResponse::default().message(format!("Engine rejected notation: {error}"))
+                    }
+                }
+            }
+            "n" | "no" => {
+                self.pending_notation = None;
+                CliResponse::default().message("Notation discarded; enter an amended turn record.")
+            }
+            _ => CliResponse::default()
+                .message("Please answer y or n. The notation has not been applied."),
+        }
+    }
+
+    fn execute_notation(&mut self, input: &str, engine: &mut dyn EngineClient) -> CliResponse {
+        let view = engine.view();
+        if view.phase != GamePhase::Playing {
+            return CliResponse::default().message(
+                "Game is in setup; use :scenario standard or complete setup with :place.",
+            );
+        }
+
+        let side = match view.current_side {
+            Side::Square => 'S',
+            Side::Circle => 'C',
+        };
+        let record = format!("{}{}:{}", view.turn_number, side, input);
+
+        match engine.preview_notation(&record) {
+            Ok(preview) if preview.requires_confirmation() => {
+                self.pending_notation = Some(record);
+                let noun = if preview.unused_follow_up_actions == 1 {
+                    "action"
+                } else {
+                    "actions"
+                };
+                CliResponse::default()
+                    .message(format!(
+                        "This notation leaves {} legal follow-up {noun} unused.",
+                        preview.unused_follow_up_actions
+                    ))
+                    .message("End the turn anyway? [y/N]")
+            }
+            Ok(_) => match engine.submit_notation(&record) {
+                Ok(result) => {
+                    let mut response = CliResponse::default()
+                        .message(result.message)
+                        .with_effect(CliEffect::ClearInteraction);
+                    if engine.view().phase == GamePhase::GameOver {
+                        response.messages.push("Game over.".to_owned());
+                    }
+                    response
+                }
+                Err(error) => {
+                    CliResponse::default().message(format!("Engine rejected notation: {error}"))
+                }
+            },
+            Err(error) => {
+                CliResponse::default().message(format!("Engine rejected notation: {error}"))
+            }
+        }
+    }
+
+    fn execute_command(
+        &mut self,
+        command_line: &str,
+        engine: &mut dyn EngineClient,
+    ) -> CliResponse {
+        let mut parts = command_line.split_whitespace();
+        let command = parts.next().unwrap_or_default().to_ascii_lowercase();
+
+        match command.as_str() {
+            "help" => self.help(),
+            "mode" => self.mode(parts.next(), engine),
+            "clear" => CliResponse::default().with_effect(CliEffect::ClearInteraction),
+            "state" => self.state(engine),
+            "legal" => self.legal(parts.next(), engine),
+            "history" => self.history(engine),
+            "input-history" => self.input_history_response(),
+            "scenario" => self.scenario(parts.collect(), engine),
+            "place" => self.place(parts.next(), parts.next(), parts.next(), engine),
+            "setup" => self.simple_result(engine.begin_setup(), CliEffect::ClearInteraction),
+            "end" => self.simple_result(engine.end_turn(), CliEffect::ClearInteraction),
+            "reset" => self.reset(engine),
+            "save" => self.save(parts.next(), engine),
+            "savegame" => self.savegame(parts.next(), engine),
+            "loadgame" => self.loadgame(parts.next(), engine),
+            "replay" => self.replay(parts.next(), engine),
+            "checkout" => self.checkout(parts.next(), engine),
+            "quit" | "exit" => CliResponse::default().with_effect(CliEffect::Quit),
+            _ => CliResponse::default()
+                .message(format!("✗ Unknown command `:{command}`. Try :help.")),
+        }
+    }
+
+    fn help(&self) -> CliResponse {
+        let mut response = CliResponse::default();
+        for line in [
+            ":help                 show client commands",
+            ":mode [live|sandbox]  show/request backend mode",
+            ":state                show current board/status",
+            ":legal [type]         show authoritative legal actions",
+            ":history              show authoritative game history",
+            ":input-history        show terminal input history",
+            ":setup                start a fresh setup phase",
+            ":scenario list|NAME   load a built-in or JSON scenario",
+            ":place GEM X Y        place a setup gem",
+            ":end                  end the current turn",
+            ":reset                reset the client position",
+            ":save PATH            save the current position as JSON",
+            ":savegame PATH        save initial position + history",
+            ":loadgame PATH        load a saved game",
+            ":replay [N]           show the first N turn records (read-only)",
+            ":checkout N           load the position after N turn records (replaces session)",
+            ":clear                clear client-side interaction",
+            ":quit                 exit the client",
+        ] {
+            response.messages.push(line.to_owned());
+        }
+        response.message(
+            "Anything without ':' is action-only notation; the client supplies turn and side.",
+        )
+    }
+
+    fn mode(&self, argument: Option<&str>, engine: &dyn EngineClient) -> CliResponse {
+        match argument.map(str::to_ascii_lowercase).as_deref() {
+            None => CliResponse::default().message(format!("Mode: {:?}", engine.mode())),
+            Some("live") => CliResponse::default()
+                .message("Requested live mode.")
+                .with_effect(CliEffect::SwitchMode(EngineMode::Live)),
+            Some("sandbox") => CliResponse::default()
+                .message("Requested sandbox mode.")
+                .with_effect(CliEffect::SwitchMode(EngineMode::Sandbox)),
+            Some(other) => CliResponse::default()
+                .message(format!("Unknown mode `{other}`. Use live or sandbox.")),
+        }
+    }
+
+    fn state(&self, engine: &dyn EngineClient) -> CliResponse {
+        let view = engine.view();
+        let status = match view.phase {
+            GamePhase::Setup => format!(
+                "Setup · {:?} · step {}/{}",
+                view.current_side, view.setup_step, view.total_setup_placements
+            ),
+            GamePhase::Playing => format!("Turn {} · {:?}", view.turn_number, view.current_side),
+            GamePhase::GameOver => "Game over".to_owned(),
+        };
+        CliResponse::default().message(format!(
+            "{} · {} piece(s) · scenario `{}`",
+            status,
+            view.pieces.len(),
+            self.scenario_name
+        ))
+    }
+
+    fn legal(&self, filter: Option<&str>, engine: &dyn EngineClient) -> CliResponse {
+        let filter = filter.unwrap_or("summary").to_ascii_lowercase();
+        let actions = match engine.legal_actions(None) {
+            Ok(actions) => actions,
+            Err(error) => {
+                return CliResponse::default().message(format!("Engine rejected query: {error}"))
+            }
+        };
+
+        let known_filter = matches!(
+            filter.as_str(),
+            "summary"
+                | ""
+                | "move"
+                | "moves"
+                | "swap"
+                | "swaps"
+                | "fire"
+                | "fires"
+                | "wave"
+                | "waves"
+                | "sap"
+                | "saps"
+                | "launch"
+                | "launches"
+        );
+
+        if filter == "summary" || filter.is_empty() {
+            return CliResponse::default().message(format!(
+                "Legal · {} moves · {} swaps · {} fires · {} waves · {} saps · {} launches",
+                actions_count(&actions, ActionKind::Move),
+                actions_count(&actions, ActionKind::Swap),
+                actions_count(&actions, ActionKind::Fire),
+                actions_count(&actions, ActionKind::Wave),
+                actions_count(&actions, ActionKind::Sap),
+                actions_count(&actions, ActionKind::Launch),
+            ));
+        }
+
+        if !known_filter {
+            return CliResponse::default().message(
+                "Unknown legal filter. Use moves, swaps, fire, wave, sap, launch, or nothing.",
+            );
+        }
+
+        let selected = actions
+            .into_iter()
+            .filter(|action| match filter.as_str() {
+                "move" | "moves" => action.kind == ActionKind::Move,
+                "swap" | "swaps" => action.kind == ActionKind::Swap,
+                "fire" | "fires" => action.kind == ActionKind::Fire,
+                "wave" | "waves" => action.kind == ActionKind::Wave,
+                "sap" | "saps" => action.kind == ActionKind::Sap,
+                "launch" | "launches" => action.kind == ActionKind::Launch,
+                _ => false,
+            })
+            .collect::<Vec<_>>();
+
+        let mut response =
+            CliResponse::default().message(format!("Legal actions: {}", selected.len()));
+        for action in selected.iter().take(50) {
+            response
+                .messages
+                .push(format!("  {:?} → {:?}", action.kind, action.target));
+        }
+        if selected.len() > 50 {
+            response
+                .messages
+                .push(format!("  … and {} more", selected.len() - 50));
+        }
+        response
+    }
+
+    fn history(&self, engine: &dyn EngineClient) -> CliResponse {
+        let history = engine.history();
+        if history.is_empty() {
+            CliResponse::default().message("No game history.")
+        } else {
+            CliResponse {
+                messages: history,
+                effect: CliEffect::None,
+            }
+        }
+    }
+
+    fn input_history_response(&self) -> CliResponse {
+        if self.input_history.is_empty() {
+            return CliResponse::default().message("No terminal input history.");
+        }
+        CliResponse {
+            messages: self
+                .input_history
+                .iter()
+                .enumerate()
+                .map(|(index, input)| format!("{}: {}", index + 1, input))
+                .collect(),
+            effect: CliEffect::None,
+        }
+    }
+
+    fn scenario(&mut self, args: Vec<&str>, engine: &mut dyn EngineClient) -> CliResponse {
+        if args.is_empty() || args[0].eq_ignore_ascii_case("list") {
+            return CliResponse::default()
+                .message(format!(
+                    "Built-in scenarios: {}",
+                    builtin_names().join(", ")
+                ))
+                .message(
+                    "Use :scenario validate PATH or :scenario PATH for a custom JSON position.",
+                );
+        }
+
+        if args[0].eq_ignore_ascii_case("validate") {
+            return match args.get(1) {
+                Some(path) => match ScenarioDocument::from_path(path) {
+                    Ok(document) => match document.to_game_state_with_rules(
+                        &amalgam_engine::Board::standard(),
+                        &amalgam_engine::Rules::standard(),
+                    ) {
+                        Ok(_) => CliResponse::default()
+                            .message(format!("✓ Valid scenario `{}`.", document.name)),
+                        Err(error) => {
+                            CliResponse::default().message(format!("✗ Invalid scenario: {error}"))
+                        }
+                    },
+                    Err(error) => CliResponse::default().message(format!("✗ {error}")),
+                },
+                None => CliResponse::default()
+                    .message("Usage: :scenario validate path/to/scenario.json"),
+            };
+        }
+
+        let target = args.join(" ");
+        let document = if Path::new(&target).exists() {
+            ScenarioDocument::from_path(&target).map_err(|error| error.to_string())
+        } else {
+            load_named(&target).map_err(|error| error.to_string())
+        };
+
+        match document {
+            Ok(document) => match document.to_game_state_with_rules(
+                &amalgam_engine::Board::standard(),
+                &amalgam_engine::Rules::standard(),
+            ) {
+                Ok(state) => match engine.load_state(state) {
+                    Ok(result) => {
+                        self.scenario_name = document.name.clone();
+                        self.initial_scenario = Some(document.clone());
+                        self.history_anchor = engine.history().len();
+                        let mut response = CliResponse::default()
+                            .message(format!("✓ Loaded scenario `{}`.", document.name));
+                        if !document.description.is_empty() {
+                            response.messages.push(document.description);
+                        }
+                        response.messages.push(result.message);
+                        response.effect = CliEffect::ClearInteraction;
+                        response
+                    }
+                    Err(error) => CliResponse::default()
+                        .message(format!("✗ Engine rejected scenario: {error}")),
+                },
+                Err(error) => {
+                    CliResponse::default().message(format!("✗ Invalid scenario: {error}"))
+                }
+            },
+            Err(error) => CliResponse::default().message(format!("✗ {error}")),
+        }
+    }
+
+    fn place(
+        &mut self,
+        kind: Option<&str>,
+        x: Option<&str>,
+        y: Option<&str>,
+        engine: &mut dyn EngineClient,
+    ) -> CliResponse {
+        let kind = kind.and_then(parse_piece_kind);
+        let x = x.and_then(|value| value.parse::<i32>().ok());
+        let y = y.and_then(|value| value.parse::<i32>().ok());
+
+        match (kind, x, y) {
+            (Some(kind), Some(x), Some(y)) => {
+                let result = engine.apply(ActionIntent::SetupGem {
+                    kind,
+                    coord: Coord::new(x, y),
+                });
+                match result {
+                    Ok(result) => {
+                        if engine.view().phase == GamePhase::Playing
+                            && self.initial_scenario.is_none()
+                        {
+                            let snapshot = engine.snapshot();
+                            self.initial_scenario = Some(from_game_state(
+                                &snapshot,
+                                "setup-start",
+                                "Position captured immediately after setup.",
+                            ));
+                            self.scenario_name = "setup-start".to_owned();
+                            self.history_anchor = engine.history().len();
+                        }
+                        CliResponse::default()
+                            .message(result.message)
+                            .with_effect(CliEffect::ClearInteraction)
+                    }
+                    Err(error) => CliResponse::default().message(format!("✗ {error}")),
+                }
+            }
+            _ => CliResponse::default().message("Usage: :place ruby 4 -8"),
+        }
+    }
+
+    fn reset(&mut self, engine: &mut dyn EngineClient) -> CliResponse {
+        self.scenario_name = "setup".to_owned();
+        self.initial_scenario = None;
+        self.history_anchor = 0;
+        self.simple_result(engine.reset(), CliEffect::ClearInteraction)
+    }
+
+    fn save(&self, path: Option<&str>, engine: &dyn EngineClient) -> CliResponse {
+        let Some(path) = path else {
+            return CliResponse::default().message("Usage: :save path/to/scenario.json");
+        };
+        let snapshot = engine.snapshot();
+        if let Err(error) = require_save_point(&snapshot) {
+            return CliResponse::default().message(format!("✗ {error}"));
+        }
+        let document = from_game_state(&snapshot, "custom", "Saved from Amalgam client.");
+        match write_to_path(&document, Path::new(path)) {
+            Ok(()) => CliResponse::default().message(format!("✓ Saved scenario to {path}.")),
+            Err(error) => CliResponse::default().message(format!("✗ {error}")),
+        }
+    }
+
+    fn savegame(&self, path: Option<&str>, engine: &dyn EngineClient) -> CliResponse {
+        let Some(path) = path else {
+            return CliResponse::default().message("Usage: :savegame path/to/game.json");
+        };
+
+        let snapshot = engine.snapshot();
+        if let Err(error) = require_save_point(&snapshot) {
+            return CliResponse::default().message(format!("✗ {error}"));
+        }
+
+        match self.initial_scenario.clone() {
+            Some(initial) => {
+                let history = engine
+                    .history()
+                    .into_iter()
+                    .skip(self.history_anchor)
+                    .collect::<Vec<_>>();
+                let game = SavedGame::new(
+                    initial,
+                    history,
+                    &amalgam_engine::Rules::standard(),
+                    &snapshot,
+                );
+                match write_game_to_path(&game, Path::new(path)) {
+                    Ok(()) => CliResponse::default().message(format!("✓ Saved game to {path}.")),
+                    Err(error) => CliResponse::default().message(format!("✗ {error}")),
+                }
+            }
+            None => CliResponse::default()
+                .message("✗ No replayable start position is recorded for this session."),
+        }
+    }
+
+    fn loadgame(&mut self, path: Option<&str>, engine: &mut dyn EngineClient) -> CliResponse {
+        let Some(path) = path else {
+            return CliResponse::default().message("Usage: :loadgame path/to/game.json");
+        };
+
+        match SavedGame::from_path(path) {
+            Ok(game) => match game.to_game_state(
+                &amalgam_engine::Board::standard(),
+                &amalgam_engine::Rules::standard(),
+            ) {
+                Ok(state) => match engine.load_state(state) {
+                    Ok(result) => {
+                        self.scenario_name = game.initial.name.clone();
+                        self.initial_scenario = Some(game.initial);
+                        self.history_anchor = 0;
+                        CliResponse::default()
+                            .message(format!("✓ Loaded game from {path}."))
+                            .message(result.message)
+                            .with_effect(CliEffect::ClearInteraction)
+                    }
+                    Err(error) => CliResponse::default().message(format!("✗ {error}")),
+                },
+                Err(error) => CliResponse::default().message(format!("✗ {error}")),
+            },
+            Err(error) => CliResponse::default().message(format!("✗ {error}")),
+        }
+    }
+
+    /// Show what the position actually looked like after `count`
+    /// canonical turn records, without touching the active session.
+    /// Reconstructs the resulting position (phase/turn/side/piece count)
+    /// via `SavedGame::to_game_state_at` and `amalgam_client::game_view`
+    /// rather than only listing the raw notation records -- see
+    /// `checkout` for the command that loads this position into the
+    /// session instead of just previewing it. Because this crate's
+    /// `SavedGame::to_game_state_at` checks `rules_id` (see C-04), a
+    /// preview attempted under the wrong ruleset is rejected the same
+    /// way a full load would be. It deliberately does not check
+    /// `final_position_hash`: that full-history integrity guarantee
+    /// belongs to `to_game_state`/`loadgame`, not to previewing a
+    /// position after fewer than the full record count.
+    fn replay(&self, count: Option<&str>, engine: &dyn EngineClient) -> CliResponse {
+        let Some(initial) = self.initial_scenario.clone() else {
+            return CliResponse::default()
+                .message("✗ No replayable start position is recorded for this session.");
+        };
+
+        let records = engine
+            .history()
+            .into_iter()
+            .skip(self.history_anchor)
+            .collect::<Vec<_>>();
+        let rules = amalgam_engine::Rules::standard();
+        let game = SavedGame::new(initial, records, &rules, &engine.snapshot());
+        let target = count
+            .and_then(|value| value.parse::<usize>().ok())
+            .unwrap_or(game.history.len());
+
+        match game.to_game_state_at(&amalgam_engine::Board::standard(), &rules, target) {
+            Ok(state) => {
+                let view = amalgam_client::game_view(&state, &rules);
+                let status = match view.phase {
+                    GamePhase::Setup => format!(
+                        "Setup · {:?} · step {}/{}",
+                        view.current_side, view.setup_step, view.total_setup_placements
+                    ),
+                    GamePhase::Playing => {
+                        format!("Turn {} · {:?}", view.turn_number, view.current_side)
+                    }
+                    GamePhase::GameOver => "Game over".to_owned(),
+                };
+                CliResponse::default().message(format!(
+                    "After {} turn record{}: {status} · {} piece(s). (read-only preview -- the active session is unchanged. Use :checkout {} to actually load this position.)",
+                    target.min(game.history.len()),
+                    plural(target.min(game.history.len())),
+                    view.pieces.len(),
+                    target,
+                ))
+            }
+            Err(error) => CliResponse::default().message(format!("✗ {error}")),
+        }
+    }
+
+    /// Load the position after `count` canonical turn records into the
+    /// active session, REPLACING whatever position was there. This is
+    /// the mutating counterpart to the read-only `replay` above -- split
+    /// into its own explicitly-named command so that inspecting history
+    /// can never be confused with checking out into it (see C-05).
+    fn checkout(&mut self, count: Option<&str>, engine: &mut dyn EngineClient) -> CliResponse {
+        let Some(initial) = self.initial_scenario.clone() else {
+            return CliResponse::default()
+                .message("✗ No replayable start position is recorded for this session.");
+        };
+
+        let records = engine
+            .history()
+            .into_iter()
+            .skip(self.history_anchor)
+            .collect::<Vec<_>>();
+        let game = SavedGame::new(
+            initial,
+            records,
+            &amalgam_engine::Rules::standard(),
+            &engine.snapshot(),
+        );
+        let target = count
+            .and_then(|value| value.parse::<usize>().ok())
+            .unwrap_or(game.history.len());
+
+        match game.to_game_state_at(
+            &amalgam_engine::Board::standard(),
+            &amalgam_engine::Rules::standard(),
+            target,
+        ) {
+            Ok(state) => match engine.load_state(state) {
+                Ok(result) => {
+                    self.history_anchor = 0;
+                    CliResponse::default()
+                        .message(format!(
+                            "✓ Checked out {} turn record{} -- this replaced the active session position.",
+                            target.min(game.history.len()),
+                            plural(target.min(game.history.len()))
+                        ))
+                        .message(result.message)
+                        .with_effect(CliEffect::ClearInteraction)
+                }
+                Err(error) => CliResponse::default().message(format!("✗ {error}")),
+            },
+            Err(error) => CliResponse::default().message(format!("✗ {error}")),
+        }
+    }
+
+    fn simple_result(
+        &self,
+        result: Result<amalgam_client::ActionResult, EngineError>,
+        effect: CliEffect,
+    ) -> CliResponse {
+        match result {
+            Ok(result) => CliResponse::default()
+                .message(result.message)
+                .with_effect(effect),
+            Err(error) => CliResponse::default().message(format!("✗ {error}")),
+        }
+    }
+}
+
+fn actions_count(actions: &[amalgam_client::ActionOption], kind: ActionKind) -> usize {
+    actions.iter().filter(|action| action.kind == kind).count()
+}
+
+fn parse_piece_kind(value: &str) -> Option<PieceKind> {
+    match value.to_ascii_lowercase().as_str() {
+        "amalgam" | "a" => Some(PieceKind::Amalgam),
+        "void" | "v" => Some(PieceKind::Void),
+        "portal" | "p" => Some(PieceKind::Portal),
+        "ruby" | "rg" => Some(PieceKind::Ruby),
+        "pearl" | "pg" => Some(PieceKind::Pearl),
+        "amber" | "ag" => Some(PieceKind::Amber),
+        "jade" | "jg" => Some(PieceKind::Jade),
+        _ => None,
+    }
+}
+
+fn plural(count: usize) -> &'static str {
+    if count == 1 {
+        ""
+    } else {
+        "s"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use amalgam_client::DirectEngineClient;
+
+    #[test]
+    fn shared_session_executes_without_standalone_io() {
+        let mut engine = DirectEngineClient::standard();
+        let mut session = CliSession::setup();
+        let response = session.execute(":state", &mut engine);
+        assert!(response
+            .messages
+            .iter()
+            .any(|message| message.contains("Setup")));
+    }
+
+    #[test]
+    fn shared_session_records_input_history_once() {
+        let mut engine = DirectEngineClient::standard();
+        let mut session = CliSession::setup();
+        let _ = session.execute(":help", &mut engine);
+        assert_eq!(session.input_history(), &[":help"]);
+    }
+
+    #[test]
+    fn notation_prompt_allows_declining_and_amending() {
+        let mut engine = DirectEngineClient::standard();
+        let mut session = CliSession::standard().unwrap();
+        let response = session.execute(":scenario standard", &mut engine);
+        assert!(response
+            .messages
+            .iter()
+            .any(|m| m.contains("Loaded scenario")));
+
+        let before = engine.snapshot();
+        let response = session.execute("rG(4,-8)~(5,-9)", &mut engine);
+        assert!(response.messages.iter().any(|m| m.contains("follow-up")));
+        assert!(response.messages.iter().any(|m| m.contains("[y/N]")));
+        assert_eq!(engine.snapshot(), before);
+
+        let response = session.execute("n", &mut engine);
+        assert!(response.messages.iter().any(|m| m.contains("discarded")));
+        assert_eq!(engine.snapshot(), before);
+    }
+
+    #[test]
+    fn savegame_rejects_mid_turn_partial_history() {
+        let mut engine = DirectEngineClient::standard();
+        let mut session = CliSession::standard().unwrap();
+        let _ = session.execute(":scenario standard", &mut engine);
+
+        // Needs a move that leaves the turn open (some ability still
+        // available, rather than auto-ending at Start) -- discovered
+        // dynamically rather than hardcoding a specific coordinate move,
+        // since which move that is isn't load-bearing and standard's
+        // layout is exactly the kind of thing expected to change (it is
+        // a placeholder; see "Testing requirements" in AGENTS.md).
+        // Restores the snapshot between attempts so a move that
+        // *doesn't* have the property doesn't corrupt the search.
+        let side_before = engine.view().current_side;
+        let snapshot = engine.snapshot();
+        let candidates: Vec<_> = engine
+            .legal_actions(None)
+            .unwrap()
+            .into_iter()
+            .filter(|option| option.kind == ActionKind::Move)
+            .collect();
+        let mut left_open = false;
+        for option in candidates {
+            engine.apply(option.action).unwrap();
+            let view = engine.view();
+            let turn_still_open = view.phase == GamePhase::Playing
+                && view.current_side == side_before
+                && engine
+                    .legal_actions(None)
+                    .unwrap()
+                    .iter()
+                    .any(|o| o.kind != ActionKind::Move);
+            if turn_still_open {
+                left_open = true;
+                break;
+            }
+            engine.load_state(snapshot.clone()).unwrap();
+        }
+        assert!(
+            left_open,
+            "standard's opening has no move that leaves the turn open -- \
+             this test needs one to exist somewhere in the position"
+        );
+
+        let response = session.execute(":savegame /tmp/amalgam-test-game.json", &mut engine);
+        assert!(response
+            .messages
+            .iter()
+            .any(|m| m.contains("start of a turn")));
+    }
+
+    #[test]
+    fn save_and_savegame_reject_a_game_that_just_ended() {
+        // `fire_basic` has exactly one Circle piece in range, so firing
+        // the ability as Square's very first action of the game both wins
+        // and ends the game -- and does so *without* a preceding Move, so
+        // `turn_stage` is left at `Start` when `phase` becomes `GameOver`.
+        // A save check that only looks at `turn_stage` (as this command
+        // used to) would miss exactly this path.
+        let mut engine = DirectEngineClient::standard();
+        let mut session = CliSession::standard().unwrap();
+        let _ = session.execute(":scenario fire_basic", &mut engine);
+
+        let outcome = engine.apply(ActionIntent::Fire {
+            first: Coord::new(0, 0),
+            second: Coord::new(1, 0),
+            target: Coord::new(3, 0),
+            amplified: false,
+        });
+        assert!(
+            outcome.is_ok(),
+            "the opening shot should be legal: {outcome:?}"
+        );
+        assert_eq!(engine.view().phase, GamePhase::GameOver);
+
+        let save_response = session.execute(":save /tmp/amalgam-test-finished.json", &mut engine);
+        assert!(save_response
+            .messages
+            .iter()
+            .any(|m| m.contains("not at the start of a turn") || m.contains("GameOver")));
+
+        let savegame_response = session.execute(
+            ":savegame /tmp/amalgam-test-finished-game.json",
+            &mut engine,
+        );
+        assert!(savegame_response
+            .messages
+            .iter()
+            .any(|m| m.contains("not at the start of a turn") || m.contains("GameOver")));
+    }
+
+    #[test]
+    fn replay_is_read_only_and_checkout_mutates_the_session() {
+        let mut engine = DirectEngineClient::standard();
+        let mut session = CliSession::standard().unwrap();
+        let _ = session.execute(":scenario standard", &mut engine);
+
+        // Any legal move gets to the one history entry this test needs --
+        // discovered dynamically rather than hardcoding a coordinate tied
+        // to standard's current layout (a placeholder; see "Testing
+        // requirements" in AGENTS.md) -- but whether that move auto-ends
+        // the turn or leaves it open isn't something to assume either
+        // way: `end_turn()` only succeeds when something's actually
+        // pending, so it's only called if the move didn't already
+        // conclude the turn on its own.
+        let side_before = engine.view().current_side;
+        let first_move = engine
+            .legal_actions(None)
+            .unwrap()
+            .into_iter()
+            .find(|option| option.kind == ActionKind::Move)
+            .expect("standard's opening always has at least one legal move")
+            .action;
+        let outcome = engine.apply(first_move);
+        assert!(outcome.is_ok(), "opening move should be legal: {outcome:?}");
+        if engine.view().current_side == side_before {
+            engine.end_turn().unwrap();
+        }
+        assert_eq!(engine.history().len(), 1);
+
+        let before = engine.snapshot();
+
+        let response = session.execute(":replay 1", &mut engine);
+        assert!(response.messages.iter().any(|m| m.contains("read-only")));
+        assert_eq!(
+            engine.snapshot(),
+            before,
+            ":replay must not mutate the active session"
+        );
+
+        let response = session.execute(":checkout 0", &mut engine);
+        assert!(response.messages.iter().any(|m| m.contains("Checked out")));
+        assert_ne!(
+            engine.snapshot(),
+            before,
+            ":checkout 0 should roll the session back to the initial position"
+        );
+    }
+
+    #[test]
+    fn awaiting_confirmation_tracks_the_pending_notation_prompt() {
+        let mut engine = DirectEngineClient::standard();
+        let mut session = CliSession::standard().unwrap();
+        let _ = session.execute(":scenario standard", &mut engine);
+        assert!(!session.awaiting_confirmation());
+
+        let response = session.execute("rG(4,-8)~(5,-9)", &mut engine);
+        assert!(response.messages.iter().any(|m| m.contains("[y/N]")));
+        assert!(
+            session.awaiting_confirmation(),
+            "a pending follow-up notation should be reflected immediately"
+        );
+
+        let _ = session.execute("n", &mut engine);
+        assert!(
+            !session.awaiting_confirmation(),
+            "declining should clear the pending prompt"
+        );
+    }
+}

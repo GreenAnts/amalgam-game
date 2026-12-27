@@ -1,0 +1,22 @@
+{
+  "version": 2,
+  "rules_id": "standard-v1",
+  "initial": {
+    "name": "goal_win",
+    "description": "Circle's Void steps onto Square's Amalgam-start square to win by reaching the goal.",
+    "current_side": "circle",
+    "square": {},
+    "circle": {
+      "void": [
+        [
+          1,
+          -6
+        ]
+      ]
+    }
+  },
+  "history": [
+    "1C:V(1,-6)~(0,-6)"
+  ],
+  "final_position_hash": 6198268082870811019
+}

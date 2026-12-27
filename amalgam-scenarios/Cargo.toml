@@ -1,0 +1,12 @@
+[package]
+name = "amalgam-scenarios"
+version = "0.1.0"
+edition = "2021"
+rust-version.workspace = true
+license.workspace = true
+description = "Human-editable Amalgam position/scenario format"
+
+[dependencies]
+amalgam-engine = { path = "../amalgam-engine" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

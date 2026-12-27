@@ -1,0 +1,27 @@
+{
+  "name": "tactic_poisoned_capture",
+  "description": "A Square Ruby can take the Pearl, but the Ruby behind it takes the Ruby back: the capture loses on the next move, and a retreat out of reach does not.",
+  "current_side": "square",
+  "square": {
+    "ruby": [
+      [
+        0,
+        0
+      ]
+    ]
+  },
+  "circle": {
+    "pearl": [
+      [
+        2,
+        0
+      ]
+    ],
+    "ruby": [
+      [
+        3,
+        0
+      ]
+    ]
+  }
+}

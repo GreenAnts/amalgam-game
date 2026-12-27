@@ -1,0 +1,31 @@
+{
+  "name": "wave",
+  "description": "Two adjacent Pearls create an eastward Wave against multiple enemies.",
+  "current_side": "square",
+  "square": {
+    "pearl": [
+      [
+        0,
+        0
+      ],
+      [
+        1,
+        0
+      ]
+    ]
+  },
+  "circle": {
+    "ruby": [
+      [
+        3,
+        1
+      ]
+    ],
+    "amber": [
+      [
+        4,
+        -2
+      ]
+    ]
+  }
+}

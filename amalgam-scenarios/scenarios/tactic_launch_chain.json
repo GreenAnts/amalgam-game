@@ -1,0 +1,35 @@
+{
+  "name": "tactic_launch_chain",
+  "description": "The longest turn: a Ruby steps beside a pair of Jades, is launched back through them to stand next to the other Ruby, and the two Rubies Fire on Circle's only piece. Three actions, one turn deep, and the only way to win.",
+  "current_side": "square",
+  "square": {
+    "jade": [
+      [
+        0,
+        0
+      ],
+      [
+        1,
+        0
+      ]
+    ],
+    "ruby": [
+      [
+        3,
+        0
+      ],
+      [
+        -4,
+        1
+      ]
+    ]
+  },
+  "circle": {
+    "pearl": [
+      [
+        0,
+        -3
+      ]
+    ]
+  }
+}

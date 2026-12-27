@@ -1,0 +1,23 @@
+[package]
+name = "amalgam-ai"
+version = "0.1.0"
+edition = "2021"
+rust-version.workspace = true
+license.workspace = true
+description = "Baseline game-tree search over amalgam-engine's SearchPosition: a score convention, a simple evaluator and fixed-root-perspective alpha-beta."
+
+[dependencies]
+# The only production dependency, and the only one it may have: the search
+# consumes the engine's own reversible position and enumeration and carries
+# no rules of its own (see "amalgam-ai" in AGENTS.md). It does not depend on
+# amalgam-sim: that would put the match runner's `rand` stack into the search
+# crate's tree, and the runner is a precondition of the AI work rather than a
+# consumer of it.
+amalgam-engine = { path = "../amalgam-engine" }
+
+[dev-dependencies]
+# Tests only: the tactical fixtures live next to the other scenario files,
+# and the headless match runner is what proves a search bot plays legal,
+# reproducible games through the interface the simulator already has.
+amalgam-scenarios = { path = "../amalgam-scenarios" }
+amalgam-sim = { path = "../amalgam-sim" }
