@@ -1,8 +1,7 @@
 //! A quick, manual probe of search speed: how many positions a search visits
 //! and how long it takes, by depth and starting position. It is to the search
-//! what `amalgam-scenarios/examples/perft.rs` is to the engine -- a probe, not a
-//! benchmark suite (plan Section 27 leaves search's `criterion` benchmarks to
-//! Gate 4).
+//! what `amalgam-scenarios/examples/perft.rs` is to the engine -- a probe, not
+//! the benchmark, which is `benches/search_throughput.rs` (plan Section 27).
 //!
 //! ```text
 //! cargo run --release -p amalgam-ai --example search_speed -- [DEPTH:PLIES:SEED[:off] ...]

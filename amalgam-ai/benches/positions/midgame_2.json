@@ -1,0 +1,13 @@
+{
+  "name": "midgame_2",
+  "description": "Frozen from a random playout: 20 atomic actions from `standard`, seeds 2 and 3.",
+  "current_side": "square",
+  "square": {
+    "amalgam": [[-7,-6]], "void": [[5,-6]], "portal": [[0,-12], [0,-6]],
+    "ruby": [[4,-9], [4,-8]], "pearl": [[1,-8], [5,-7]], "amber": [[2,-9], [2,-7]], "jade": [[5,-8], [6,-6]]
+  },
+  "circle": {
+    "amalgam": [[-3,9]], "void": [[0,10]], "portal": [[6,6], [0,7]],
+    "ruby": [[-4,10], [-2,10]], "pearl": [[-3,7], [-2,8]], "amber": [[-2,6], [-2,9]], "jade": [[-5,7], [-5,8]]
+  }
+}

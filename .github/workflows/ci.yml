@@ -157,7 +157,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --workspace --exclude amalgam-gui --all-targets --locked -- -D warnings
 
-  # Compiles amalgam-sim's benches without running criterion's full
+  # Compiles the benches of amalgam-sim and amalgam-ai without running criterion's full
   # statistical sampling -- that's slow and noisy on a shared runner and
   # isn't what this job exists to catch; a bench that fails to build is
   # the actual regression worth gating on. A new, initially-modest job
@@ -167,7 +167,7 @@ jobs:
   # how lint-gui itself started this way before graduating to the fuller
   # gate it is now.
   bench-check:
-    name: Benches compile (sim)
+    name: Benches compile (sim / ai)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -175,7 +175,7 @@ jobs:
         uses: dtolnay/rust-toolchain@1.97.1
       - uses: Swatinem/rust-cache@v2
       - name: cargo check --benches
-        run: cargo check -p amalgam-sim --benches --locked
+        run: cargo check -p amalgam-sim -p amalgam-ai --benches --locked
 
   # amalgam-gui's clippy baseline is now established (it couldn't be
   # checked in the environment this workflow was originally written in --

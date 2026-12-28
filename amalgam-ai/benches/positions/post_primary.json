@@ -1,0 +1,13 @@
+{
+  "name": "post_primary",
+  "description": "Start of a turn from a random playout (25 atomic actions, seeds 2 and 3). The benchmark moves (-2,9) to (-3,9), which leaves a Launch on offer.",
+  "current_side": "circle",
+  "square": {
+    "amalgam": [[-7,-6]], "void": [[4,-5]], "portal": [[-5,-11], [0,-6]],
+    "ruby": [[4,-9], [4,-8]], "pearl": [[1,-7], [5,-7]], "amber": [[2,-9], [2,-7]], "jade": [[5,-8], [6,-6]]
+  },
+  "circle": {
+    "amalgam": [[-4,8]], "void": [[0,10]], "portal": [[6,6], [0,7]],
+    "ruby": [[-2,10], [-3,11]], "pearl": [[-3,7], [-2,8]], "amber": [[-2,6], [-2,9]], "jade": [[-5,7], [-5,8]]
+  }
+}

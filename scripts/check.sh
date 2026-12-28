@@ -35,7 +35,7 @@ case "${1:-}" in
   core)
     run tests cargo test --workspace --exclude amalgam-gui --locked
     run lint cargo clippy --workspace --exclude amalgam-gui --all-targets --locked -- -D warnings
-    run benches cargo check -p amalgam-sim --benches --locked
+    run benches cargo check -p amalgam-sim -p amalgam-ai --benches --locked
     run "board geometry" python3 amalgam-gui/verify_board_geometry.py ;;
   gui)
     run "gui tests" cargo test -p amalgam-gui --locked ;;

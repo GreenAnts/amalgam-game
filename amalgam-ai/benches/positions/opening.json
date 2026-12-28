@@ -1,0 +1,13 @@
+{
+  "name": "opening",
+  "description": "A frozen copy of the `standard` scenario as of 2026-12-28.",
+  "current_side": "square",
+  "square": {
+    "amalgam": [[0,-6]], "void": [[0,-12]], "portal": [[-6,-6], [6,-6]],
+    "ruby": [[4,-9], [4,-8]], "pearl": [[1,-8], [3,-8]], "amber": [[2,-9], [2,-7]], "jade": [[5,-8], [5,-7]]
+  },
+  "circle": {
+    "amalgam": [[0,6]], "void": [[0,12]], "portal": [[-6,6], [6,6]],
+    "ruby": [[-4,8], [-4,9]], "pearl": [[-3,8], [-1,8]], "amber": [[-2,7], [-2,9]], "jade": [[-5,7], [-5,8]]
+  }
+}

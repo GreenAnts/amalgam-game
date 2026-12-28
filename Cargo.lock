@@ -143,6 +143,7 @@ dependencies = [
  "amalgam-engine",
  "amalgam-scenarios",
  "amalgam-sim",
+ "criterion",
 ]
 
 [[package]]

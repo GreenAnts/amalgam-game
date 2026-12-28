@@ -16,8 +16,16 @@ description = "Baseline game-tree search over amalgam-engine's SearchPosition: a
 amalgam-engine = { path = "../amalgam-engine" }
 
 [dev-dependencies]
-# Tests only: the tactical fixtures live next to the other scenario files,
-# and the headless match runner is what proves a search bot plays legal,
-# reproducible games through the interface the simulator already has.
+# Tests and benches only: the tactical fixtures live next to the other scenario
+# files (and the benchmark's positions use their format), and the headless match
+# runner is what proves a search bot plays legal, reproducible games through the
+# interface the simulator already has.
 amalgam-scenarios = { path = "../amalgam-scenarios" }
 amalgam-sim = { path = "../amalgam-sim" }
+# The version amalgam-sim uses. Its dependencies do not build on Rust 1.75; see
+# the comment in amalgam-sim/Cargo.toml.
+criterion = "0.5"
+
+[[bench]]
+name = "search_throughput"
+harness = false
