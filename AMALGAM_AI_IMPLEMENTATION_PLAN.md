@@ -1375,7 +1375,7 @@ Must have:
 - diagnostics;
 - benchmark suite.
 
-**Status: not started; the engine side is prepared.** The owner wants the bot connected to a client first, so it can be tried (Section 33, Task 11). The stamped fast path (Section 22) and the dense lookups (Section 23) are in place, and Section 22 has what they measured. Section 25 sets the order of work: ordering first (Stage C), then iterative deepening, budgets and the table (Stage D). Two decisions come before the first line of ordering code: what the root action's tie-break contract becomes (`AGENTS.md`, "Choosing the action"), and -- before any table -- how `Rules::id` uniqueness is enforced. Build the search benchmark first, so that every later step has a number to move (Section 27).
+**Status: not started; the engine side is prepared.** The bot is connected to a client, so it can be tried (Section 33, Task 11). The stamped fast path (Section 22) and the dense lookups (Section 23) are in place, and Section 22 has what they measured. Section 25 sets the order of work: ordering first (Stage C), then iterative deepening, budgets and the table (Stage D). Two decisions come before the first line of ordering code: what the root action's tie-break contract becomes (`AGENTS.md`, "Choosing the action"), and -- before any table -- how `Rules::id` uniqueness is enforced. Build the search benchmark first, so that every later step has a number to move (Section 27).
 
 ## Gate 5 — Strength development
 
@@ -1468,7 +1468,9 @@ Extend the existing ability-named fixtures (Section 26) rather than starting a p
 **Done.** Seven `tactic_*` fixtures (Section 26) and `amalgam-ai/tests/tactics.rs`; `sim_players.rs` runs the search through the match runner.
 
 ### Task 11
-Connect the bot to a client: a driver above `amalgam-ai` and `amalgam-client` (Section 17). The owner asked for this before Gate 4, so the bot can be tried. `agent-log/next-ai.md` has the details.
+Connect the bot to a client: a driver above `amalgam-ai` and `amalgam-client` (Section 17). The owner asked for this before Gate 4, so the bot can be tried.
+
+**Done.** `amalgam-cli/src/driver.rs`, behind the `:bot` command.
 
 ### Task 12
 Add the search benchmark (Section 27), so that every later change is judged against a number.

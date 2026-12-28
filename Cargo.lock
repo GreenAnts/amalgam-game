@@ -149,6 +149,7 @@ dependencies = [
 name = "amalgam-cli"
 version = "0.1.0"
 dependencies = [
+ "amalgam-ai",
  "amalgam-client",
  "amalgam-engine",
  "amalgam-scenarios",

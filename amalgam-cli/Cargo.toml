@@ -7,6 +7,7 @@ license.workspace = true
 description = "Standalone command-line client for the Amalgam rules engine"
 
 [dependencies]
+amalgam-ai = { path = "../amalgam-ai" }
 amalgam-client = { path = "../amalgam-client" }
 amalgam-engine = { path = "../amalgam-engine" }
 amalgam-scenarios = { path = "../amalgam-scenarios" }

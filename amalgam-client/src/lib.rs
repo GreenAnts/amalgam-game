@@ -397,6 +397,22 @@ pub trait EngineClient {
             message: "this backend does not support resignation.".to_owned(),
         })
     }
+    /// Apply an engine `Action` the caller already holds, for the side to move:
+    /// what a bot's driver does with the action its search chose (`AGENTS.md`,
+    /// "A front end drives a bot"). A person's input goes through `apply` or
+    /// `submit_notation` instead.
+    ///
+    /// The engine's own `apply_action` checks it, as it checks whatever `apply`
+    /// resolves, so an action that is not legal now is `InvalidAction` and
+    /// changes nothing.
+    ///
+    /// Provided rather than required, like `preview_action`; the default reports
+    /// `Backend` ("unsupported").
+    fn apply_engine_action(&mut self, _action: Action) -> Result<ActionResult, EngineError> {
+        Err(EngineError::Backend {
+            message: "this backend does not support engine actions.".to_owned(),
+        })
+    }
     fn history(&self) -> Vec<String>;
     fn reset(&mut self) -> Result<ActionResult, EngineError>;
     fn begin_setup(&mut self) -> Result<ActionResult, EngineError>;
@@ -753,6 +769,10 @@ impl EngineClient for DirectEngineClient {
             }
         };
         Ok(AbilityArea { covered })
+    }
+
+    fn apply_engine_action(&mut self, action: Action) -> Result<ActionResult, EngineError> {
+        self.apply_engine(action)
     }
 
     fn resign(&mut self, side: Side) -> Result<ActionResult, EngineError> {
@@ -1447,7 +1467,8 @@ mod tests {
     }
 
     /// A backend that implements only what `EngineClient` requires: none of the
-    /// provided methods (`preview_action`, `ability_area`, `resign`).
+    /// provided methods (`preview_action`, `ability_area`,
+    /// `apply_engine_action`, `resign`).
     struct BareBackend;
     impl EngineClient for BareBackend {
         fn mode(&self) -> EngineMode {
@@ -1850,6 +1871,43 @@ mod tests {
         ));
         assert!(matches!(
             BareBackend.resign(Side::Square),
+            Err(EngineError::Backend { .. })
+        ));
+    }
+
+    // ---- `apply_engine_action` -------------------------------------------
+
+    /// The bot's way in: the same engine checks as an intent, the same result.
+    #[test]
+    fn an_engine_action_is_checked_and_applied_like_the_intent_that_names_it() {
+        let from = Coord::new(0, 0);
+        let to = Coord::new(0, 1);
+        let mut by_intent = move_attack_position();
+        by_intent.apply(ActionIntent::Move { from, to }).unwrap();
+
+        let mut client = move_attack_position();
+        let before = client.snapshot();
+        // Nothing stands where this one moves from.
+        let illegal = Action::Move {
+            from: Coord::new(5, 5),
+            to: Coord::new(5, 6),
+        };
+        assert!(matches!(
+            client.apply_engine_action(illegal),
+            Err(EngineError::InvalidAction { .. })
+        ));
+        assert_eq!(client.snapshot(), before);
+
+        client
+            .apply_engine_action(Action::Move { from, to })
+            .unwrap();
+        assert_eq!(client.snapshot(), by_intent.snapshot());
+    }
+
+    #[test]
+    fn a_backend_without_engine_actions_reports_unsupported_not_success() {
+        assert!(matches!(
+            BareBackend.apply_engine_action(Action::EndTurn),
             Err(EngineError::Backend { .. })
         ));
     }

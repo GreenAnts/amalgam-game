@@ -1,12 +1,16 @@
 use amalgam_client::{ActionIntent, ActionKind, EngineClient, EngineError, EngineMode, GamePhase};
-use amalgam_engine::{Coord, PieceKind, Side};
+use amalgam_engine::{Action, Coord, PieceKind, Side};
 use amalgam_scenarios::{
     builtin_names, from_game_state, load_named, require_save_point, write_game_to_path,
     write_to_path, SavedGame, ScenarioDocument,
 };
 use std::path::Path;
 
+pub mod driver;
+
 const MAX_INPUT_HISTORY: usize = 500;
+/// The depth, in completed turns, that `:bot` searches unless told otherwise.
+const DEFAULT_BOT_DEPTH: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CliEffect {
@@ -209,6 +213,7 @@ impl CliSession {
             "place" => self.place(parts.next(), parts.next(), parts.next(), engine),
             "setup" => self.simple_result(engine.begin_setup(), CliEffect::ClearInteraction),
             "end" => self.simple_result(engine.end_turn(), CliEffect::ClearInteraction),
+            "bot" => self.bot(parts.collect(), engine),
             "reset" => self.reset(engine),
             "save" => self.save(parts.next(), engine),
             "savegame" => self.savegame(parts.next(), engine),
@@ -234,6 +239,7 @@ impl CliSession {
             ":scenario list|NAME   load a built-in or JSON scenario",
             ":place GEM X Y        place a setup gem",
             ":end                  end the current turn",
+            ":bot [DEPTH]          let the bot finish this turn (depth in turns, default 2)",
             ":reset                reset the client position",
             ":save PATH            save the current position as JSON",
             ":savegame PATH        save initial position + history",
@@ -493,6 +499,60 @@ impl CliSession {
         }
     }
 
+    /// Have the bot play what is left of the current turn (see [`driver`]).
+    fn bot(&self, args: Vec<&str>, engine: &mut dyn EngineClient) -> CliResponse {
+        let depth = match args.as_slice() {
+            [] => driver::Depth::new(DEFAULT_BOT_DEPTH),
+            [text] => text.parse().ok().and_then(driver::Depth::new),
+            _ => None,
+        };
+        let Some(depth) = depth else {
+            return CliResponse::default().message(
+                "Usage: :bot [DEPTH], where DEPTH is a whole number of turns, 1 or more.",
+            );
+        };
+
+        match engine.view().phase {
+            GamePhase::Setup => {
+                return CliResponse::default().message("✗ The bot cannot play during setup.")
+            }
+            GamePhase::GameOver => {
+                return CliResponse::default().message("✗ The game is over.");
+            }
+            GamePhase::Playing => {}
+        }
+
+        let played = match driver::play_turn(engine, depth) {
+            Ok(played) => played,
+            Err(error) => {
+                return CliResponse::default()
+                    .message(format!("✗ The bot could not play: {error}"))
+                    .with_effect(CliEffect::ClearInteraction)
+            }
+        };
+        if played.is_empty() {
+            return CliResponse::default()
+                .message("The bot has nothing to play: the side to move has no legal action.");
+        }
+
+        // Ending the turn adds nothing to the history, so the last record
+        // would then be only what was already there.
+        let record = match played.as_slice() {
+            [Action::EndTurn] => None,
+            _ => engine.history().pop(),
+        };
+        let mut response = CliResponse::default()
+            .message(match record {
+                Some(record) => format!("✓ Bot played. {record}"),
+                None => "✓ Bot ended the turn.".to_owned(),
+            })
+            .with_effect(CliEffect::ClearInteraction);
+        if engine.view().phase == GamePhase::GameOver {
+            response.messages.push("Game over.".to_owned());
+        }
+        response
+    }
+
     fn reset(&mut self, engine: &mut dyn EngineClient) -> CliResponse {
         self.scenario_name = "setup".to_owned();
         self.initial_scenario = None;
@@ -722,7 +782,8 @@ fn plural(count: usize) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use amalgam_client::DirectEngineClient;
+    use amalgam_client::{DirectEngineClient, SandboxPosition};
+    use amalgam_engine::{Board, Piece, Rules};
 
     #[test]
     fn shared_session_executes_without_standalone_io() {
@@ -923,5 +984,107 @@ mod tests {
             !session.awaiting_confirmation(),
             "declining should clear the pending prompt"
         );
+    }
+
+    /// A session and engine with the built-in scenario `name` loaded.
+    fn loaded(name: &str) -> (CliSession, DirectEngineClient) {
+        let mut engine = DirectEngineClient::standard();
+        let mut session = CliSession::standard().unwrap();
+        let response = session.execute(&format!(":scenario {name}"), &mut engine);
+        assert!(says(&response, "Loaded scenario"), "{response:?}");
+        (session, engine)
+    }
+
+    fn says(response: &CliResponse, text: &str) -> bool {
+        response.messages.iter().any(|m| m.contains(text))
+    }
+
+    fn winner(engine: &DirectEngineClient) -> Option<Side> {
+        engine.snapshot().last_win().map(|win| win.winner)
+    }
+
+    #[test]
+    fn bot_takes_the_win_that_is_there() {
+        let (mut session, mut engine) = loaded("tactic_fire_win");
+        let response = session.execute(":bot", &mut engine);
+        assert!(says(&response, "Game over."), "{response:?}");
+        assert_eq!(response.effect, CliEffect::ClearInteraction);
+        assert_eq!(winner(&engine), Some(Side::Square));
+    }
+
+    #[test]
+    fn bot_plays_one_turn_and_hands_over() {
+        let (mut session, mut engine) = loaded("standard");
+        let side = engine.view().current_side;
+        let response = session.execute(":bot", &mut engine);
+        assert!(says(&response, "Bot played"), "{response:?}");
+        assert_eq!(response.effect, CliEffect::ClearInteraction);
+        assert_eq!(engine.view().current_side, side.opposite());
+        assert_eq!(engine.history().len(), 1);
+    }
+
+    #[test]
+    fn bot_finishes_a_turn_that_is_already_under_way() {
+        let (mut session, mut engine) = loaded("tactic_fire_win");
+        // The step that opens the Fire. The turn is still Square's.
+        engine
+            .apply(ActionIntent::Move {
+                from: Coord::new(1, 0),
+                to: Coord::new(1, 1),
+            })
+            .unwrap();
+        assert_eq!(engine.view().current_side, Side::Square);
+
+        let response = session.execute(":bot 1", &mut engine);
+        assert!(says(&response, "Game over."), "{response:?}");
+        assert_eq!(winner(&engine), Some(Side::Square));
+    }
+
+    #[test]
+    fn bot_is_refused_during_setup() {
+        let mut engine = DirectEngineClient::standard();
+        let mut session = CliSession::setup();
+        let before = engine.snapshot();
+        let response = session.execute(":bot", &mut engine);
+        assert!(says(&response, "during setup"), "{response:?}");
+        assert_eq!(engine.snapshot(), before);
+    }
+
+    #[test]
+    fn bot_is_refused_once_the_game_is_over() {
+        let (mut session, mut engine) = loaded("tactic_fire_win");
+        let _ = session.execute(":bot", &mut engine);
+        let finished = engine.snapshot();
+        let response = session.execute(":bot", &mut engine);
+        assert!(says(&response, "game is over"), "{response:?}");
+        assert_eq!(engine.snapshot(), finished);
+    }
+
+    #[test]
+    fn bot_reports_nothing_to_play() {
+        // Circle is to move and has no pieces.
+        let mut sandbox = SandboxPosition::new();
+        sandbox.set_piece(Coord::new(0, 0), Piece::new(PieceKind::Ruby, Side::Square));
+        sandbox.set_current_side(Side::Circle);
+        let state = sandbox
+            .try_into_game_state(&Rules::standard(), &Board::standard())
+            .unwrap();
+        let mut engine = DirectEngineClient::standard();
+        engine.load_state(state.clone()).unwrap();
+
+        let response = CliSession::setup().execute(":bot", &mut engine);
+        assert!(says(&response, "nothing to play"), "{response:?}");
+        assert_eq!(engine.snapshot(), state);
+    }
+
+    #[test]
+    fn bot_wants_a_depth_of_at_least_one_turn() {
+        let (mut session, mut engine) = loaded("standard");
+        let before = engine.snapshot();
+        for command in [":bot 0", ":bot -1", ":bot two", ":bot 2 3"] {
+            let response = session.execute(command, &mut engine);
+            assert!(says(&response, "Usage: :bot"), "{command}: {response:?}");
+            assert_eq!(engine.snapshot(), before, "{command}");
+        }
     }
 }

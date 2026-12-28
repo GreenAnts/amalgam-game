@@ -1,28 +1,12 @@
 # Next: the bot
 
-Updated 2026-12-27.
+Updated 2026-12-28.
 
 **First milestone (owner):** a bot that plays reasonably well. The route: connect the bot so it can be tried, make it search faster (Gate 4), then make it judge positions better (Gate 5).
 
-**Now:** Gates 1 to 3 are in: the search state, listed moves, and a fixed-depth alpha-beta search with a placeholder evaluator. No front end uses the bot yet. Depth 3 takes under a second on the `search_speed` positions (release build).
+**Now:** Gates 1 to 3 are in: the search state, listed moves, and a fixed-depth alpha-beta search with a placeholder evaluator. `:bot [DEPTH]` plays it from the CLI and the GUI's terminal (`amalgam-cli/src/driver.rs`). Depth 3 takes under a second on the `search_speed` positions (release build).
 
-Do the tasks in order. Each is meant to fit one session.
-
-## 1. Connect the bot: a `:bot` command (next)
-
-Read `AGENTS.md` "`amalgam-ai`" (especially "A front end drives a bot; it does not contain one") and "`amalgam-client`".
-
-- `amalgam-client`: add a provided `EngineClient` method that applies an engine `Action` (for example `apply_engine_action`), with a default that returns an error, as `preview_action` has. `DirectEngineClient` implements it with its private `apply_engine`.
-- `amalgam-cli`: add the `amalgam-ai` dependency and a public `driver` module in two parts, because the GUI will later search on another thread:
-  - choose: take a `&GameState`, build a `SearchPosition` with `Rules::standard()` and `Board::standard()`, call `search` with `BasicEvaluator`, return `best_action`;
-  - play: take `snapshot()`, choose, apply through the new client method, and repeat until the side to move changes or the game ends.
-- `CliSession::execute_command`: add `bot`, with an optional depth (`:bot 3`, default 2), and a help line. It plays whatever is left of the current turn, for whichever side is to move.
-- Refuse during setup and after the game ends. Report "nothing to play" when `best_action` is `None`. The driver never resigns.
-- `amalgam-ai/tests/sim_players.rs` (`SearchPlayer`) already calls the search from a `GameState`.
-- Tests in `amalgam-cli`: on `tactic_fire_win`, `:bot` wins the game; on `standard`, the side to move changes; during setup it is refused.
-- The new dependency changes `Cargo.lock`: run `cargo build` once without `--locked` and commit the lock file.
-
-Done when the checks pass and the owner can do this: Workshop, Sandbox, "Start hotseat game", Terminal tab, `:scenario standard`, `:bot`, and see the board change.
+Do the tasks in order. Each is meant to fit one session. Numbers are kept when a task is finished and removed, so that references to them still hold.
 
 ## 2. Search benchmark (Gate 4, part 1)
 
@@ -38,7 +22,7 @@ Read `reference/gate4-notes.md` Sections 8 and 9.
 
 ## 4. Iterative deepening, node and time budgets, diagnostics
 
-Plan Section 25, Stage D. Then `:bot` can take a time limit instead of a depth.
+Plan Section 25, Stage D. Then `:bot` can take a time limit instead of a depth. Today it has neither a limit nor a way to stop it, so a deep search blocks the terminal (in the GUI, the window) until it is done.
 
 ## 5. Transposition table
 
@@ -52,7 +36,7 @@ Plan Section 22; notes Section 7.
 
 - A harness above `amalgam-ai` and `amalgam-sim` that plays paired batches from varied openings.
 - Tune the evaluator's `Weights` against it.
-- Proposed test for the milestone, for the owner to confirm: the bot answers within a few seconds, clearly beats the depth-2 bot of task 1, and gives the owner a real game.
+- Proposed test for the milestone, for the owner to confirm: the bot answers within a few seconds, clearly beats the depth-2 bot that `:bot` plays by default, and gives the owner a real game.
 
 ## Optional
 
@@ -62,8 +46,10 @@ A second pair of eyes on the engine's speed-up code (stamped fast path, dense lo
 
 - Repetition: should a repeated position end the game, draw it, or change nothing? There is no rule now, so games can go back and forth forever.
 - The real start layouts. The `standard` scenario (the same as the GUI's "Standard" opening) is documented as a placeholder.
-- Bot difficulty levels, and which side the bot plays.
+- Bot difficulty levels, and which side the bot plays. Until there are levels, the driver names `BasicEvaluator` and the CLI holds the default depth; levels belong in `amalgam-ai` (`AGENTS.md`, "A front end drives a bot").
 
 ## Needs from the other track
 
-Nothing yet.
+- GUI task 2 is unblocked (bot task 1, the driver, is done). `amalgam_cli::driver::choose` takes a `&GameState` and only reads it; apply its `Action` with `EngineClient::apply_engine_action`.
+- The GUI terminal draws the CLI's `✓` and `✗` as empty boxes.
+- Any line typed in the GUI terminal, `:bot` included, restarts undo history (`run_terminal_line` calls `resync`), so a bot turn played there cannot be undone.
