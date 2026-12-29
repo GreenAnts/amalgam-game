@@ -71,8 +71,8 @@ fn load(name: &str, rules: &Rules, board: &Board) -> GameState {
 
 fn config(depth: u32, pruning: Pruning) -> SearchConfig {
     SearchConfig {
-        depth: Depth::new(depth).expect("a depth of at least one turn"),
         pruning,
+        ..SearchConfig::new(Depth::new(depth).expect("a depth of at least one turn"))
     }
 }
 

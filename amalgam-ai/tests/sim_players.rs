@@ -61,8 +61,8 @@ impl Player for SearchPlayer {
         let mut position = SearchPosition::new(state, rules, board)
             .expect("the runner only asks about positions that are being played");
         let config = SearchConfig {
-            depth: self.depth,
             pruning: self.pruning,
+            ..SearchConfig::new(self.depth)
         };
         let result = search(&mut position, self.evaluator.as_ref(), config)
             .expect("a playing position can be searched");

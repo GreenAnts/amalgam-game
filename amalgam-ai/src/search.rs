@@ -1,10 +1,10 @@
 //! Fixed-root-perspective alpha-beta over a [`SearchPosition`].
 //!
-//! This is the Gate 3 baseline (plan Section 25, Stage B): correct and
-//! reproducible first, not fast and not clever. It has no transposition table,
-//! no iterative deepening, no time or node budget and no move ordering beyond
-//! the engine's own canonical order; each of those is a later gate, and each is
-//! held to this search as its reference.
+//! The Gate 3 baseline (plan Section 25, Stage B) with the first of Gate 4's
+//! speed-ups: below the root it tries likely cutoffs first ([`MoveOrder`]).
+//! It has no transposition table, no iterative deepening and no time or node
+//! budget yet. Each addition is held to the baseline, which is still here
+//! ([`MoveOrder::Canonical`]), and to the independent reference.
 //!
 //! # The tree
 //!
@@ -64,9 +64,22 @@
 //! Ties are broken by the engine's canonical action order: the chosen action
 //! is the **first** one, in that order, whose value is the best. That is a
 //! consequence of one comparison -- a child replaces the best so far only if it
-//! is *strictly* better -- not a separate rule, and it makes the choice a
-//! function of the position alone. It is also exactly what the reference
-//! oracle computes, so the two are compared on the action, not only the value.
+//! is *strictly* better -- and of trying the root's actions in that order. It
+//! makes the choice a function of the position alone, and it is exactly what
+//! the reference oracle computes, so the two are compared on the action, not
+//! only the value.
+//!
+//! # Move ordering
+//!
+//! Below the root the order actions are tried in is free: it changes what
+//! alpha-beta leaves out and nothing else, because a node's value does not
+//! depend on it and a root action's value is exact whenever it beats the best so
+//! far. So [`MoveOrder`] changes the node counts and never the score or the
+//! action. **The root itself is never reordered**, which is what keeps the rule
+//! above. Something that does reorder it (the previous iteration's best first,
+//! with iterative deepening) can keep the rule too, by searching an action
+//! listed before the current best with a window one wider, so that a tie is
+//! seen as one.
 //!
 //! # A position with no legal action
 //!
@@ -109,6 +122,7 @@ use std::num::NonZeroU32;
 use amalgam_engine::{Action, ActionList, Phase, SearchPosition, Side, TurnStage, WinMethod};
 
 use crate::eval::Evaluator;
+use crate::order::{Memory, Picker};
 use crate::score::Score;
 
 /// How deep to search, in completed turns (see the module documentation): at
@@ -148,27 +162,45 @@ pub enum Pruning {
     Off,
 }
 
-/// What to search for: how deep, and whether to prune.
+/// The order a node's actions are tried in below the root (see the module
+/// documentation). It decides how much alpha-beta can leave out, never the score
+/// or the action returned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MoveOrder {
+    /// Killer moves, then history, then the engine's order. The default, and
+    /// what a bot uses.
+    #[default]
+    KillersAndHistory,
+    /// The engine's canonical order at every node: the Gate 3 search, which the
+    /// ordered one is checked against.
+    Canonical,
+}
+
+/// What to search for: how deep, whether to prune and in what order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SearchConfig {
     pub depth: Depth,
     pub pruning: Pruning,
+    pub order: MoveOrder,
 }
 
 impl SearchConfig {
-    /// Alpha-beta to `depth` completed turns.
+    /// Alpha-beta to `depth` completed turns, likely cutoffs first.
     pub fn new(depth: Depth) -> Self {
         SearchConfig {
             depth,
             pruning: Pruning::AlphaBeta,
+            order: MoveOrder::KillersAndHistory,
         }
     }
 
-    /// Plain minimax to `depth` completed turns: see [`Pruning::Off`].
+    /// Plain minimax to `depth` completed turns: see [`Pruning::Off`]. With no
+    /// cutoffs there is nothing to order by, so it walks in the engine's order.
     pub fn unpruned(depth: Depth) -> Self {
         SearchConfig {
             depth,
             pruning: Pruning::Off,
+            order: MoveOrder::Canonical,
         }
     }
 }
@@ -198,7 +230,7 @@ pub struct SearchStats {
     /// change the result. Zero without pruning -- and with it, nonzero exactly
     /// when the search visited fewer positions than the same search without
     /// (the tree it walks is the unpruned one with subtrees left out, and a cutoff
-    /// at a node's last action leaves nothing out, so it is not counted).
+    /// at the last action a node tried leaves nothing out, so it is not counted).
     pub cutoffs: u64,
 }
 
@@ -267,8 +299,10 @@ pub fn search<E: Evaluator + ?Sized>(
         root_side: position.side_to_move(),
         root_depth: depth_before,
         pruning: config.pruning,
+        order: config.order,
         stats: SearchStats::default(),
-        buffers: Vec::new(),
+        plies: Vec::new(),
+        memory: Memory::default(),
         best_root_action: None,
     };
     let score = searcher.visit(
@@ -324,8 +358,17 @@ fn scoped_apply<'r, R>(
     result
 }
 
+/// What the nodes of one atomic ply reuse, one after another: their list of
+/// legal actions and the order it is tried in. So the search allocates these
+/// once per ply rather than at every node.
+#[derive(Default)]
+struct Ply {
+    actions: ActionList,
+    picker: Picker,
+}
+
 /// One search's state: the root it is measuring from, what it has counted and
-/// the per-ply action buffers it reuses.
+/// learned, and the per-ply buffers it reuses.
 struct Searcher<'e, E: Evaluator + ?Sized> {
     evaluator: &'e E,
     /// The side to move at the root: whose perspective every score is from.
@@ -334,10 +377,11 @@ struct Searcher<'e, E: Evaluator + ?Sized> {
     /// has applies outstanding, and every distance is measured from it.
     root_depth: usize,
     pruning: Pruning,
+    order: MoveOrder,
     stats: SearchStats,
-    /// One list of legal actions per atomic ply, reused across the nodes at
-    /// that ply so the search allocates them once rather than at every node.
-    buffers: Vec<ActionList>,
+    plies: Vec<Ply>,
+    /// The cutoffs seen so far, which [`MoveOrder::KillersAndHistory`] orders by.
+    memory: Memory,
     /// The first action, in canonical order, to reach the best root value.
     best_root_action: Option<Action>,
 }
@@ -378,12 +422,15 @@ impl<E: Evaluator + ?Sized> Searcher<'_, E> {
         }
 
         let ply = position.depth() - self.root_depth;
-        if self.buffers.len() <= ply {
-            self.buffers.resize_with(ply + 1, ActionList::new);
+        if self.plies.len() <= ply {
+            self.plies.resize_with(ply + 1, Ply::default);
         }
         // Taken out so the loop below can borrow `self` for the recursion; put
         // back below on the one path out.
-        let mut actions = std::mem::take(&mut self.buffers[ply]);
+        let Ply {
+            mut actions,
+            mut picker,
+        } = std::mem::take(&mut self.plies[ply]);
         position.list_legal_actions(&mut actions);
 
         let score = if actions.is_empty() {
@@ -406,7 +453,13 @@ impl<E: Evaluator + ?Sized> Searcher<'_, E> {
                 Score::INFINITY
             };
 
-            for index in 0..actions.len() {
+            // The root is tried in the engine's order, which is what makes the
+            // first best action the chosen one.
+            let ranked = self.order == MoveOrder::KillersAndHistory && ply > 0;
+            picker.start(&actions, ranked.then_some((&self.memory, ply)));
+            let mut tried = 0;
+            while let Some(index) = picker.next(&actions, &self.memory) {
+                tried += 1;
                 let value = scoped_apply(position, &actions, index, |child| {
                     self.stats.atomic_actions += 1;
                     // Asked of the position that resulted, never inferred from the
@@ -447,8 +500,11 @@ impl<E: Evaluator + ?Sized> Searcher<'_, E> {
                     // Nothing after this action can change the node's value or the
                     // window it was given: the other side already has a better
                     // alternative higher up, or this side has found all it needs.
-                    if index + 1 < actions.len() {
+                    if tried < actions.len() {
                         self.stats.cutoffs += 1;
+                    }
+                    if ranked {
+                        self.memory.note_cutoff(ply, &actions[index], remaining);
                     }
                     break;
                 }
@@ -456,7 +512,7 @@ impl<E: Evaluator + ?Sized> Searcher<'_, E> {
             best
         };
 
-        self.buffers[ply] = actions;
+        self.plies[ply] = Ply { actions, picker };
         score
     }
 
@@ -501,11 +557,14 @@ mod tests {
     }
 
     #[test]
-    fn alpha_beta_is_the_default_and_the_other_choice_is_explicit() {
+    fn alpha_beta_with_ordering_is_the_default_and_the_rest_is_explicit() {
         let depth = Depth::new(2).unwrap();
         assert_eq!(Pruning::default(), Pruning::AlphaBeta);
+        assert_eq!(MoveOrder::default(), MoveOrder::KillersAndHistory);
         assert_eq!(SearchConfig::new(depth).pruning, Pruning::AlphaBeta);
+        assert_eq!(SearchConfig::new(depth).order, MoveOrder::default());
         assert_eq!(SearchConfig::unpruned(depth).pruning, Pruning::Off);
+        assert_eq!(SearchConfig::unpruned(depth).order, MoveOrder::Canonical);
         assert_eq!(SearchConfig::unpruned(depth).depth, depth);
     }
 }

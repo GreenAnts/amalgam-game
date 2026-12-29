@@ -13,6 +13,7 @@
 //!
 //! * the result is a function of the position, not of how its map was built, nor
 //!   of what was searched before, nor of how deep into a line the root is;
+//! * the order moves are tried in changes the work and never the answer;
 //! * the evaluator is only ever asked about a position at a turn boundary, from
 //!   the root side's point of view, and exactly once per leaf;
 //! * the statistics add up, and the chosen action is one the engine accepts;
@@ -31,8 +32,8 @@ mod common;
 use std::cell::Cell;
 
 use amalgam_ai::{
-    search, Depth, Evaluation, Evaluator, Pruning, Score, ScoreKind, SearchConfig, SearchError,
-    SearchResult, SearchStats,
+    search, Depth, Evaluation, Evaluator, MoveOrder, Pruning, Score, ScoreKind, SearchConfig,
+    SearchError, SearchResult, SearchStats,
 };
 use amalgam_engine::PieceKind::Ruby;
 use amalgam_engine::Side::{Circle, Square};
@@ -40,7 +41,7 @@ use amalgam_engine::{
     turn, Action, Board, Coord, GameState, Phase, Rules, SearchPosition, Side, TurnStage,
 };
 
-use common::corpus::{all_coords, mid_turn_states, random_position};
+use common::corpus::{all_coords, mid_turn_states, playout, random_position, scenario_states};
 use common::reference::minimax;
 use common::rng::Rng;
 use common::{build, describe, entries, evaluator_for, half_turn, positions, shuffled, PieceCount};
@@ -51,8 +52,8 @@ fn standard() -> (Rules, Board) {
 
 fn config(depth: u32, pruning: Pruning) -> SearchConfig {
     SearchConfig {
-        depth: Depth::new(depth).expect("a depth of at least one turn"),
         pruning,
+        ..SearchConfig::new(Depth::new(depth).expect("a depth of at least one turn"))
     }
 }
 
@@ -279,6 +280,75 @@ fn a_search_from_partway_through_a_line_measures_from_where_it_starts() {
     position.undo(outer);
     assert_eq!(position.depth(), 0);
     assert_eq!(position.key(), root_key);
+}
+
+/// Move ordering changes what alpha-beta leaves out and nothing else: the ordered
+/// search and the engine-order one give one score and one action.
+/// `search_vs_reference.rs` holds both to the reference where it can follow; this
+/// holds them to each other where it cannot: on full boards two turns deep
+/// (ability-biased playouts from the standard scenario, and the same positions
+/// after a first action that leaves the turn open) and in crowded corners three
+/// turns deep.
+#[test]
+fn move_ordering_changes_the_work_and_never_the_answer() {
+    let (rules, board) = standard();
+    let coords = all_coords();
+    let mut rng = Rng::new(0x005E_A2C4_0018);
+
+    let (_, opening) = scenario_states(&rules, &board)
+        .into_iter()
+        .find(|(name, _)| *name == "standard")
+        .expect("there is a standard scenario");
+    let mut cases: Vec<(GameState, u32)> = Vec::new();
+    for state in playout(&opening, &rules, &board, &mut rng, 24)
+        .into_iter()
+        .step_by(2)
+    {
+        let mid = mid_turn_states(&state, &rules, &board, 1)
+            .into_iter()
+            .next();
+        cases.extend([Some(state), mid].into_iter().flatten().map(|s| (s, 2)));
+    }
+    let full_boards = cases.len();
+    for _ in 0..16 {
+        cases.push((random_position(&mut rng, &board, &coords, 5..=7, 2), 3));
+    }
+
+    let (mut in_order_nodes, mut ordered_nodes, mut reordered, mut mid_turn) = (0, 0, 0, 0);
+    for (index, (state, depth)) in cases.iter().enumerate() {
+        let evaluator = evaluator_for(index);
+        let ordered_config = config(*depth, Pruning::AlphaBeta);
+        let in_order_config = SearchConfig {
+            order: MoveOrder::Canonical,
+            ..ordered_config
+        };
+        let in_order = run(state, &rules, &board, evaluator.as_ref(), in_order_config);
+        let ordered = run(state, &rules, &board, evaluator.as_ref(), ordered_config);
+        assert_eq!(
+            (ordered.score, &ordered.best_action),
+            (in_order.score, &in_order.best_action),
+            "depth {depth}; {}",
+            describe(state)
+        );
+        in_order_nodes += in_order.stats.nodes;
+        ordered_nodes += ordered.stats.nodes;
+        reordered += usize::from(ordered.stats.nodes != in_order.stats.nodes);
+        mid_turn += usize::from(state.turn().stage != TurnStage::Start);
+    }
+    eprintln!(
+        "{full_boards} full boards of {} cases, {mid_turn} mid-turn, {reordered} reordered; \
+         {ordered_nodes} nodes ordered against {in_order_nodes}",
+        cases.len()
+    );
+    assert!(full_boards >= 12, "{full_boards}");
+    assert!(
+        mid_turn >= 3,
+        "too few roots in the middle of a turn: {mid_turn}"
+    );
+    // In a flat position the first reply already refutes every move, and
+    // there is nothing for ordering to improve; it must still matter on many.
+    assert!(reordered >= 8, "{reordered}");
+    assert!(ordered_nodes < in_order_nodes);
 }
 
 // ---------------------------------------------------------------------------
@@ -979,10 +1049,10 @@ fn a_side_with_nothing_to_play_is_valued_where_it_stands() {
     assert_eq!(shallow.stats.horizon_leaves, 19);
 }
 
-/// Where alpha-beta cuts, traced by hand. Square's Ruby has eight steps; Circle's
-/// reply to each is a minimum, and Square keeps the best so far, so once a reply
-/// is known to be no better than the best step already found the rest of that
-/// reply's siblings cannot matter.
+/// Where alpha-beta cuts in the engine's order, traced by hand. Square's Ruby has
+/// eight steps; Circle's reply to each is a minimum, and Square keeps the best so
+/// far, so once a reply is known to be no better than the best step already found
+/// the rest of that reply's siblings cannot matter.
 ///
 /// ```text
 ///   step      replies seen   why it stopped
@@ -1029,7 +1099,10 @@ fn pruning_cuts_exactly_where_a_trace_by_hand_says_it_does() {
         &rules,
         &board,
         &PieceCount,
-        config(2, Pruning::AlphaBeta),
+        SearchConfig {
+            order: MoveOrder::Canonical,
+            ..config(2, Pruning::AlphaBeta)
+        },
     );
     assert_eq!(pruned.score, plain.score);
     assert_eq!(pruned.best_action, plain.best_action);

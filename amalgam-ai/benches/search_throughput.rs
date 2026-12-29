@@ -12,8 +12,8 @@
 //! cutoffs, branching, heap allocations, score and chosen action. Read those
 //! first. Nodes, cutoffs, score and action are exact and do not depend on the
 //! machine, so a change meant only to make the same search faster must leave all
-//! four alone, and a change to ordering or pruning shows there before it shows
-//! in any time.
+//! four alone. A change to ordering shows in nodes and cutoffs before it shows
+//! in any time, and must leave score and action alone.
 //!
 //! Then criterion times each search, with throughput in *nodes per second*
 //! (`Melem/s` is millions of nodes). A time means something only beside another
@@ -40,8 +40,9 @@ use amalgam_engine::{
 use amalgam_scenarios::ScenarioDocument;
 use criterion::{black_box, criterion_group, criterion_main, Criterion, SamplingMode, Throughput};
 
-/// The depths, in completed turns, that every position is searched to.
-const DEPTHS: [u32; 2] = [2, 3];
+/// The depths, in completed turns, that every position is searched to, with the
+/// search a bot runs ([`SearchConfig::new`]).
+const DEPTHS: [u32; 3] = [2, 3, 4];
 
 /// A position to search. The scenario is the start of a turn and `taken` is
 /// what has been played of that turn since, which is how a position in the
@@ -248,14 +249,14 @@ fn search_fixed_positions(c: &mut Criterion) {
 
 criterion_group! {
     name = benches;
-    // A search takes from under a millisecond to most of a second: few samples,
-    // and time enough for the slowest to fill them. Two runs of one build have
-    // differed by over 4%, so criterion's default threshold of 1% would call
-    // noise an improvement or a regression.
+    // A search takes from under a millisecond to a fifth of a second: few
+    // samples, and time enough for the slowest to fill them. Two runs of one
+    // build have differed by over 4%, so criterion's default threshold of 1%
+    // would call noise an improvement or a regression.
     config = Criterion::default()
         .sample_size(10)
         .warm_up_time(Duration::from_secs(1))
-        .measurement_time(Duration::from_secs(8))
+        .measurement_time(Duration::from_secs(3))
         .noise_threshold(0.05);
     targets = search_fixed_positions
 }

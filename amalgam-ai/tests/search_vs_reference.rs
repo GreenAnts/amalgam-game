@@ -18,8 +18,9 @@
 //!   walk itself (a turn costs one level of depth however many actions it takes;
 //!   a result is scored before the horizon can hide it; a same-side continuation
 //!   is neither a level nor a perspective change) apart from the pruning;
-//! * with **alpha-beta**, the value and the chosen action must be the same, and
-//!   the tree no larger -- smaller exactly when a cutoff was counted;
+//! * with **alpha-beta**, both in the engine's order and ordered by killers and
+//!   history ([`MoveOrder`]), the value and the chosen action must be the same,
+//!   and the tree no larger -- smaller exactly when a cutoff was counted;
 //! * either way the root must come back as it went in.
 //!
 //! The corpora are described in `common/corpus.rs`; each test here asserts that
@@ -29,11 +30,14 @@
 
 mod common;
 
-use amalgam_ai::{search, BasicEvaluator, Depth, Evaluator, ScoreKind, SearchConfig, SearchStats};
+use amalgam_ai::{
+    search, BasicEvaluator, Depth, Evaluator, MoveOrder, ScoreKind, SearchConfig, SearchResult,
+    SearchStats,
+};
 use amalgam_engine::{Action, Board, GameState, Rules, SearchPosition, Side, TurnStage};
 
 use common::corpus::{all_coords, mid_turn_states, playout, random_position, scenario_states};
-use common::reference::{minimax, Counts};
+use common::reference::{minimax, Counts, Outcome};
 use common::rng::Rng;
 use common::{describe, evaluator_for, positions, PieceCount};
 
@@ -51,7 +55,11 @@ struct Coverage {
     /// Trees (of depth two or more) in which alpha-beta cut something off.
     trees_with_cutoffs: u64,
     nodes_unpruned: u64,
+    /// Alpha-beta in the engine's order, and with move ordering.
     nodes_pruned: u64,
+    nodes_ordered: u64,
+    /// Trees that ordering made a different size.
+    trees_reordered: u64,
     no_action_nodes: u64,
     roots_with_no_action: u64,
     roots_offering: RootKinds,
@@ -99,6 +107,61 @@ fn history_free(state: &GameState, rules: &Rules, board: &Board) -> GameState {
     SearchPosition::new(state, rules, board)
         .expect("a playing position")
         .to_game_state()
+}
+
+/// What alpha-beta must share with the reference whatever its order: the value,
+/// the action, and a tree no larger than the unpruned one.
+fn check_alpha_beta(
+    found: &SearchResult,
+    unpruned_nodes: u64,
+    oracle: &Outcome,
+    context: &dyn Fn() -> String,
+) {
+    assert_eq!(
+        found.score,
+        oracle.score,
+        "value with alpha-beta; {}",
+        context()
+    );
+    assert_eq!(
+        found.best_action,
+        oracle.best_action,
+        "action with alpha-beta; {}",
+        context()
+    );
+    assert!(
+        found.stats.nodes <= unpruned_nodes,
+        "alpha-beta visited more positions ({}) than none ({unpruned_nodes}); {}",
+        found.stats.nodes,
+        context()
+    );
+    assert_eq!(
+        found.stats.atomic_actions,
+        found.stats.nodes - 1,
+        "{}",
+        context()
+    );
+    // A cutoff is counted only where it leaves something out, and what it leaves
+    // out is the only way the tree can shrink: the two go together exactly.
+    assert_eq!(
+        found.stats.cutoffs > 0,
+        found.stats.nodes < unpruned_nodes,
+        "cutoffs {} but {} nodes against {unpruned_nodes} unpruned; {}",
+        found.stats.cutoffs,
+        found.stats.nodes,
+        context()
+    );
+
+    // The chosen action is the best the reference knows of, and legal.
+    if let Some(chosen) = &found.best_action {
+        let value = oracle
+            .root_values
+            .iter()
+            .find(|(action, _)| action == chosen)
+            .map(|(_, value)| *value)
+            .unwrap_or_else(|| panic!("the chosen action is not legal; {}", context()));
+        assert_eq!(value, oracle.score, "{}", context());
+    }
 }
 
 /// Compare the production search with the reference on `state` at `depth`.
@@ -149,55 +212,17 @@ fn compare(
         context()
     );
 
-    // Alpha-beta: the same value and the same action, in no more nodes.
-    let pruned = search(&mut position, evaluator, SearchConfig::new(turns)).unwrap();
-    assert_eq!(
-        pruned.score,
-        oracle.score,
-        "value with alpha-beta; {}",
-        context()
-    );
-    assert_eq!(
-        pruned.best_action,
-        oracle.best_action,
-        "action with alpha-beta; {}",
-        context()
-    );
-    assert!(
-        pruned.stats.nodes <= plain.stats.nodes,
-        "alpha-beta visited more positions ({}) than none ({}); {}",
-        pruned.stats.nodes,
-        plain.stats.nodes,
-        context()
-    );
-    assert_eq!(
-        pruned.stats.atomic_actions,
-        pruned.stats.nodes - 1,
-        "{}",
-        context()
-    );
-    // A cutoff is counted only where it leaves something out, and what it leaves
-    // out is the only way the tree can shrink: the two go together exactly.
-    assert_eq!(
-        pruned.stats.cutoffs > 0,
-        pruned.stats.nodes < plain.stats.nodes,
-        "cutoffs {} but {} nodes against {} unpruned; {}",
-        pruned.stats.cutoffs,
-        pruned.stats.nodes,
-        plain.stats.nodes,
-        context()
-    );
-
-    // The chosen action is the best the reference knows of, and legal.
-    if let Some(chosen) = &pruned.best_action {
-        let value = oracle
-            .root_values
-            .iter()
-            .find(|(action, _)| action == chosen)
-            .map(|(_, value)| *value)
-            .unwrap_or_else(|| panic!("the chosen action is not legal; {}", context()));
-        assert_eq!(value, oracle.score, "{}", context());
-    }
+    // Alpha-beta, in either order: the same value and the same action, in no
+    // more nodes.
+    let in_engine_order = SearchConfig {
+        order: MoveOrder::Canonical,
+        ..SearchConfig::new(turns)
+    };
+    let [pruned, ordered] = [in_engine_order, SearchConfig::new(turns)].map(|config| {
+        let found = search(&mut position, evaluator, config).unwrap();
+        check_alpha_beta(&found, plain.stats.nodes, &oracle, &context);
+        found
+    });
 
     // The root is exactly as it was.
     assert_eq!(position.depth(), 0, "{}", context());
@@ -232,6 +257,8 @@ fn compare(
     }
     coverage.nodes_unpruned += plain.stats.nodes;
     coverage.nodes_pruned += pruned.stats.nodes;
+    coverage.nodes_ordered += ordered.stats.nodes;
+    coverage.trees_reordered += (ordered.stats.nodes != pruned.stats.nodes) as u64;
     coverage.no_action_nodes += plain.stats.no_action_nodes;
     if oracle.best_action.is_none() {
         coverage.roots_with_no_action += 1;
@@ -353,6 +380,8 @@ fn the_search_agrees_with_the_reference_on_random_positions() {
         "alpha-beta never cut anything"
     );
     assert!(coverage.nodes_pruned < coverage.nodes_unpruned);
+    assert!(coverage.trees_reordered > 0, "ordering never took effect");
+    assert!(coverage.nodes_ordered < coverage.nodes_pruned);
 }
 
 /// The hand-authored scenario fixtures, each isolating one rule, and what

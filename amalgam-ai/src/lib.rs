@@ -3,7 +3,8 @@
 //!
 //! Three pieces, each a layer of its own (plan Sections 12 and 15): a score
 //! convention ([`score`]), a deliberately simple evaluator ([`eval`]) and a
-//! fixed-root-perspective alpha-beta search ([`mod@search`]). The engine remains
+//! fixed-root-perspective alpha-beta search ([`mod@search`]) that tries likely
+//! cutoffs first. The engine remains
 //! the only authority on the rules: this crate lists a position's actions with
 //! `SearchPosition::list_legal_actions`, moves with `apply_listed`/`undo`, takes
 //! winners from the engine's own result and holds no legality code of its own.
@@ -14,16 +15,18 @@
 //! written out next to the code that implements it in each module.
 //!
 //! Deliberately not here, because each belongs to a later gate: a
-//! transposition table, iterative deepening, time or node budgets, move
-//! ordering beyond the engine's canonical order, and any pruning other than
-//! alpha-beta.
+//! transposition table, iterative deepening, time or node budgets and any
+//! pruning other than alpha-beta.
 
 #![forbid(unsafe_code)]
 
 pub mod eval;
+mod order;
 pub mod score;
 pub mod search;
 
 pub use eval::{BasicEvaluator, Breakdown, Evaluator, Weights};
 pub use score::{Evaluation, Score, ScoreKind};
-pub use search::{search, Depth, Pruning, SearchConfig, SearchError, SearchResult, SearchStats};
+pub use search::{
+    search, Depth, MoveOrder, Pruning, SearchConfig, SearchError, SearchResult, SearchStats,
+};

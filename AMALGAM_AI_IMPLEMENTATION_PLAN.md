@@ -543,7 +543,7 @@ Initial ordering can use:
 
 Ordering heuristics must never be required for correctness.
 
-What has been measured so far (Section 25, Stage C): killers and history -- item 4 -- carry nearly all of the gain, and the table's move (item 1) matters only once a table exists.
+Built so far (Section 25, Stage C): killers and history -- item 4 -- which carry nearly all of the measured gain; the table's move (item 1) matters only once a table exists.
 
 ---
 
@@ -971,7 +971,7 @@ tactical fixtures and root-restoration tests
 
 The baseline may begin with canonical action order; add only a few obvious tactical priorities if they are simple and deterministic. The purpose is correctness and a reproducible strength/performance starting point, not sophisticated move ordering, pruning or elaborate heuristics. Gate 3 is incomplete without alpha-beta, deterministic results, an independent shallow reference, and a tactical fixture suite.
 
-**Status: built.** `amalgam-ai/src/search.rs`, with canonical action order and no extra ordering: ties go to the first action in that order, which is what makes the choice deterministic and comparable with the reference.
+**Status: built.** `amalgam-ai/src/search.rs`. The baseline is its `MoveOrder::Canonical` setting, canonical action order with no extra ordering: ties go to the first action in that order, which is what makes the choice deterministic and comparable with the reference.
 
 ## Stage C — Order the moves (Gate 4, first)
 
@@ -983,7 +983,9 @@ history
 (optionally) a one-ply static ordering where depth remains
 ```
 
-Canonical order prunes little where the best line sits late in the list and a great deal where it sits early, so ordering is worth most exactly where the canonical search does worst. Two ablations, this project's and an outside review's on different positions, agree on where the gain is. Over six positions (the opening and five 20-ply playouts of the placeholder fixture), killer moves, history and a table move together cut the nodes visited about 22-fold at depth 3 and about 300-fold at depth 4 (roughly 10- to 25-fold and about 125-fold in time; sub-second times are noisy), with the same root value in every position; the review found about 30- to 50-fold on its own. Those are sums, and the positions where canonical order is worst dominate them: one position at a time the gain runs from about 1-fold to 70-fold at depth 3 and from about 3-fold to over 1,500-fold at depth 4, while an ordered depth-4 search came to between 32,000 and 39,000 nodes from every one of them, wherever the canonical search took between 100,000 and 53 million. Iterative deepening and a table *without* ordering information did nothing at depth 3 and, at depth 4, gave 8-fold in nodes summed (1.4-fold in the outside review), almost all of it from one position (14-fold there, 1.3- to 2.5-fold in the other five): that is what trying the previous iteration's best root move first buys, and few positions repeat this shallow, so a table has little to work with. A one-ply static ordering (apply every child, evaluate it, sort by the result) visits still fewer nodes but, done at every ply, costs more time than it saves, because it applies and evaluates every child (14-fold faster against about 125-fold for killers and history at depth 4); confined to nodes with two or more turns remaining it came out about level with killers and history, so it is optional. These are snapshots on the placeholder `standard` fixture and its playouts, so re-measure before relying on a ratio. Ordering lives in `amalgam-ai` and needs no engine change, so it comes first. It also changes which action reaches the comparison first, so decide the root tie-break contract before writing it (`AGENTS.md`, "Choosing the action").
+Canonical order prunes little where the best line sits late in the list and a great deal where it sits early, so ordering is worth most exactly where the canonical search does worst. Two ablations, this project's and an outside review's on different positions, agree on where the gain is. Over six positions (the opening and five 20-ply playouts of the placeholder fixture), killer moves, history and a table move together cut the nodes visited about 22-fold at depth 3 and about 300-fold at depth 4 (roughly 10- to 25-fold and about 125-fold in time; sub-second times are noisy), with the same root value in every position; the review found about 30- to 50-fold on its own. Those are sums, and the positions where canonical order is worst dominate them: one position at a time the gain runs from about 1-fold to 70-fold at depth 3 and from about 3-fold to over 1,500-fold at depth 4, while an ordered depth-4 search came to between 32,000 and 39,000 nodes from every one of them, wherever the canonical search took between 100,000 and 53 million. Iterative deepening and a table *without* ordering information did nothing at depth 3 and, at depth 4, gave 8-fold in nodes summed (1.4-fold in the outside review), almost all of it from one position (14-fold there, 1.3- to 2.5-fold in the other five): that is what trying the previous iteration's best root move first buys, and few positions repeat this shallow, so a table has little to work with. A one-ply static ordering (apply every child, evaluate it, sort by the result) visits still fewer nodes but, done at every ply, costs more time than it saves, because it applies and evaluates every child (14-fold faster against about 125-fold for killers and history at depth 4); confined to nodes with two or more turns remaining it came out about level with killers and history, so it is optional. These are snapshots on the placeholder `standard` fixture and its playouts, so re-measure before relying on a ratio. Ordering lives in `amalgam-ai` and needs no engine change, so it came first.
+
+**Status: built** (`amalgam-ai/src/order.rs`): two killers per atomic ply, then history keyed by the action's kind and two identifying squares, then canonical order, applied below the root only. The root tie-break was kept as *first best in canonical order* (`AGENTS.md`, "Choosing the action"). Not reordering the root makes that free; with the previous depth's best root action tried first, a prototype found keeping it cost under 1% more nodes than accepting any best action. On the search benchmark's six positions, depth 3 went from 12,000 to 650,000 nodes down to 800 to 11,000 (3.5- to 68-fold fewer, 2.7- to 49-fold faster) with the same score and action, and depth 4 takes 9,000 to 46,000. Measured on twenty positions and left out because they made no real difference: history kept per side, killers kept per turn and stage, one or three killers, other history bonuses, abilities first. Keeping no history for actions other than moves cost 3% to 5% more nodes.
 
 ## Stage D — Reuse work and budgets (Gate 4, after ordering)
 
@@ -997,7 +999,7 @@ node/time budgets and diagnostics
 transposition table
 ```
 
-Iterative deepening earns its place as the way to budget time and to try the previous iteration's principal variation first, more than as a speed-up in itself. Before the table, settle `Rules::id` uniqueness and verify key coverage of every rules-dependent search value. A terminal score carries its distance from the root of one search, so an entry must store it relative to its node and rebase it when read out (`AGENTS.md`, "amalgam-ai"); stored as it was found, a mate would come back at the wrong distance from a different root. Scores are also in the root's perspective, so a table must be cleared for each search or keyed by the root side. While an independent reference exists, use a table hit only at exactly the depth it was stored for: reusing a deeper entry changes the value, and the reference could then no longer say whether the search is right. Expect little from the table at today's depths, and re-measure when depth or evaluation cost grows.
+Iterative deepening earns its place as the way to budget time and to try the previous iteration's principal variation first, more than as a speed-up in itself. On a prototype of the ordered search, trying the previous depth's best root action first made the depth-4 search itself visit about a quarter fewer nodes (not counting the depth-3 pass that found it); Stage C says how to keep the root tie-break when doing so. Before the table, settle `Rules::id` uniqueness and verify key coverage of every rules-dependent search value. A terminal score carries its distance from the root of one search, so an entry must store it relative to its node and rebase it when read out (`AGENTS.md`, "amalgam-ai"); stored as it was found, a mate would come back at the wrong distance from a different root. Scores are also in the root's perspective, so a table must be cleared for each search or keyed by the root side. While an independent reference exists, use a table hit only at exactly the depth it was stored for: reusing a deeper entry changes the value, and the reference could then no longer say whether the search is right. Expect little from the table at today's depths, and re-measure when depth or evaluation cost grows.
 
 Move ordering should keep growing from measured evidence: previous-iteration/PV moves, transposition-table moves, wins/forced defenses, tactical consequences and other features shown to improve cutoffs. Chain length alone is not a strong ordering signal.
 
@@ -1106,7 +1108,7 @@ result
 statistics
 ```
 
-so performance changes are reproducible. The `criterion` benches live beside what they measure, and CI's `bench-check` job keeps them compiling. The enumeration and transition half (Task 5) is `amalgam-sim/benches/engine_throughput.rs`: `legal_actions_into` against `legal_actions` at each turn stage, the components of one enumeration, apply/undo against clone-and-apply, and a standing node-count benchmark by apply/undo (`perft/depth_3_from_standard_opening_search_position`), each also through the stamped fast path a search uses (`apply_listed`, Section 22). The search half (Task 12) is `amalgam-ai/benches/search_throughput.rs`, over frozen positions covering all three turn stages: for each, the nodes, cutoffs, branching, allocations, score and chosen action, then the time and nodes per second. A transposition hit rate waits for the table. `amalgam-ai/examples/search_speed.rs` remains the quick manual probe, for any depth or playout position, with or without pruning. Profile the *ordered* search as well as the baseline: their shapes differ (Section 22), and a gain in one is not a gain in the other.
+so performance changes are reproducible. The `criterion` benches live beside what they measure, and CI's `bench-check` job keeps them compiling. The enumeration and transition half (Task 5) is `amalgam-sim/benches/engine_throughput.rs`: `legal_actions_into` against `legal_actions` at each turn stage, the components of one enumeration, apply/undo against clone-and-apply, and a standing node-count benchmark by apply/undo (`perft/depth_3_from_standard_opening_search_position`), each also through the stamped fast path a search uses (`apply_listed`, Section 22). The search half (Task 12) is `amalgam-ai/benches/search_throughput.rs`, over frozen positions covering all three turn stages: for each, the nodes, cutoffs, branching, allocations, score and chosen action, then the time and nodes per second. A transposition hit rate waits for the table. `amalgam-ai/examples/search_speed.rs` remains the quick manual probe, for any depth or playout position, with or without pruning or move ordering. Profile the *ordered* search as well as the baseline: their shapes differ (Section 22), and a gain in one is not a gain in the other.
 
 ---
 
@@ -1375,7 +1377,7 @@ Must have:
 - diagnostics;
 - benchmark suite.
 
-**Status: started. The benchmark suite is in (Section 27), and the engine side is prepared.** The bot is connected to a client, so it can be tried (Section 33, Task 11). The stamped fast path (Section 22) and the dense lookups (Section 23) are in place, and Section 22 has what they measured. Section 25 sets the order of work: ordering first (Stage C), then iterative deepening, budgets and the table (Stage D). Two decisions come before the first line of ordering code: what the root action's tie-break contract becomes (`AGENTS.md`, "Choosing the action"), and -- before any table -- how `Rules::id` uniqueness is enforced.
+**Status: started. The benchmark suite (Section 27) and move ordering (Section 25, Stage C) are in, and the engine side is prepared.** The bot is connected to a client, so it can be tried (Section 33, Task 11). The stamped fast path (Section 22) and the dense lookups (Section 23) are in place, and Section 22 has what they measured. Section 25 sets the order of work: ordering (Stage C, done), then iterative deepening, budgets and the table (Stage D). One decision comes before any table: how `Rules::id` uniqueness is enforced.
 
 ## Gate 5 — Strength development
 
@@ -1401,7 +1403,7 @@ Only now consider:
 
 # 33. First implementation sequence
 
-The recommended first implementation sequence is below (Tasks 1–3 are done, which is Gate 1; Tasks 4 and 5 are done, which is Gate 2; Task 6 is resolved by a decision, below; Tasks 7–10 are done, which is Gate 3; Tasks 11 and 12 are done; Tasks 13 onward are not started):
+The recommended first implementation sequence is below (Tasks 1–3 are done, which is Gate 1; Tasks 4 and 5 are done, which is Gate 2; Task 6 is resolved by a decision, below; Tasks 7–10 are done, which is Gate 3; Tasks 11–13 are done; Tasks 14 onward are not started):
 
 ### Task 1
 Define the search-state contract.
@@ -1479,6 +1481,8 @@ Add the search benchmark (Section 27), so that every later change is judged agai
 
 ### Task 13
 Improve move ordering (Section 25, Stage C). Settle the root tie-break contract first.
+
+**Done.** `amalgam-ai/src/order.rs`; the tie-break was kept (Section 25, Stage C).
 
 ### Task 14
 Add iterative deepening and search budgets (Section 25, Stage D).
