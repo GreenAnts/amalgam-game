@@ -96,6 +96,41 @@ impl Transition {
         }
     }
 
+    /// The presentation of an action known only by what it did, as the
+    /// computer's is: the GUI does not translate an engine `Action` into an
+    /// intent (that mapping is the client's). A piece that left one square
+    /// while one of its kind and side appeared on another has moved; any
+    /// other departure is an elimination.
+    pub fn between(before: &[PieceView], after: &[PieceView], motion: Motion) -> Transition {
+        let mut arrivals: Vec<PieceView> = after
+            .iter()
+            .copied()
+            .filter(|p| !before.contains(p))
+            .collect();
+        let mut movers = Vec::new();
+        let mut vanishing = Vec::new();
+        for piece in before.iter().copied().filter(|p| !after.contains(p)) {
+            let arrival = arrivals
+                .iter()
+                .position(|a| a.kind == piece.kind && a.side == piece.side);
+            match arrival {
+                Some(i) => movers.push(Mover {
+                    piece,
+                    from: piece.coord,
+                    to: arrivals.remove(i).coord,
+                }),
+                None => vanishing.push(piece),
+            }
+        }
+        Transition {
+            after: after.to_vec(),
+            movers,
+            vanishing,
+            placed: None,
+            motion,
+        }
+    }
+
     fn slide_s(&self) -> f32 {
         if self.movers.is_empty() {
             0.0

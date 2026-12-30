@@ -102,6 +102,36 @@ pub fn validate(opening: &Opening, reference: &Opening) -> Result<(), String> {
     Ok(())
 }
 
+/// Plays a whole setup on `client`, each side following its built-in standard
+/// opening (the first the built-in book lists for it). For a game that starts
+/// without a setup phase of its own; the user's saved openings play no part.
+pub fn play_standard_setup(client: &mut dyn EngineClient) -> Result<(), String> {
+    let (builtin, _) = parse_book(BUILTIN);
+    let placements = |side| {
+        builtin
+            .iter()
+            .find(|o| o.side == side)
+            .map(|o| o.placements.iter())
+            .ok_or_else(|| format!("no built-in opening for {side:?}"))
+    };
+    let mut square = placements(Side::Square)?;
+    let mut circle = placements(Side::Circle)?;
+    loop {
+        let view = client.view();
+        if view.phase != GamePhase::Setup {
+            return Ok(());
+        }
+        let next = match view.current_side {
+            Side::Square => square.next(),
+            Side::Circle => circle.next(),
+        };
+        let &(kind, coord) = next.ok_or("the standard openings end before setup does")?;
+        client
+            .apply(ActionIntent::SetupGem { kind, coord })
+            .map_err(|err| format!("a standard placement is not legal: {err}"))?;
+    }
+}
+
 /// The openings that passed validation, ready to offer.
 #[derive(Debug, Clone, Default)]
 pub struct OpeningBook {

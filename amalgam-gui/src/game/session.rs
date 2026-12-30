@@ -3,17 +3,23 @@
 //! per frame). Undo/redo is built here on the client's `snapshot`/`load_state`.
 
 use super::areas::{group_areas, AreaOption};
+use crate::openings;
 use amalgam_client::{
     ActionIntent, ActionOption, ActionResult, DirectEngineClient, EngineClient, EngineError,
     GamePhase, GameView, PieceView,
 };
-use amalgam_engine::{Coord, GameState, PieceKind, Side, TurnStage, WinResult};
+use amalgam_engine::{Action, Coord, GameState, Phase, PieceKind, Side, TurnStage, WinResult};
 
-/// Local hotseat or networked. This changes which controls are *available*
-/// (enabled vs. muted), never the layout.
+/// Who is at the board: two people, a person and the computer, or two people
+/// over a network. This changes which controls are *available* (enabled vs.
+/// muted), never the layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MatchKind {
     LocalHotseat,
+    /// A person against the computer, which plays `computer`.
+    VsComputer {
+        computer: Side,
+    },
     #[allow(dead_code)] // constructed once the online session layer exists
     Online,
 }
@@ -23,6 +29,9 @@ pub enum MatchKind {
 /// `entries[cursor]` is the start of the *current* turn. Mid-turn progress is
 /// not stored: undoing mid-turn reloads `entries[cursor]`; undoing at a turn
 /// start steps the cursor back. Committing any new action discards redo.
+///
+/// Undo and redo only stop on entries that `rest` accepts, passing over the
+/// others.
 #[derive(Debug, Clone)]
 pub struct TurnHistory<T> {
     entries: Vec<T>,
@@ -49,33 +58,42 @@ impl<T: Clone> TurnHistory<T> {
         self.cursor += 1;
     }
 
-    pub fn can_undo(&self, mid_turn: bool) -> bool {
-        mid_turn || self.cursor > 0
+    pub fn can_undo(&self, mid_turn: bool, rest: impl Fn(&T) -> bool) -> bool {
+        self.undo_target(mid_turn, rest).is_some()
     }
 
-    pub fn can_redo(&self, mid_turn: bool) -> bool {
-        !mid_turn && self.cursor + 1 < self.entries.len()
+    pub fn can_redo(&self, mid_turn: bool, rest: impl Fn(&T) -> bool) -> bool {
+        !mid_turn && self.redo_target(rest).is_some()
     }
 
     /// The snapshot to load for an undo, moving the cursor if needed.
-    pub fn undo(&mut self, mid_turn: bool) -> Option<T> {
-        if mid_turn {
-            return Some(self.entries[self.cursor].clone());
-        }
-        if self.cursor == 0 {
-            return None;
-        }
-        self.cursor -= 1;
+    pub fn undo(&mut self, mid_turn: bool, rest: impl Fn(&T) -> bool) -> Option<T> {
+        self.cursor = self.undo_target(mid_turn, rest)?;
         Some(self.entries[self.cursor].clone())
     }
 
-    pub fn redo(&mut self) -> Option<T> {
-        if self.cursor + 1 >= self.entries.len() {
-            return None;
-        }
-        self.cursor += 1;
+    pub fn redo(&mut self, rest: impl Fn(&T) -> bool) -> Option<T> {
+        self.cursor = self.redo_target(rest)?;
         Some(self.entries[self.cursor].clone())
     }
+
+    /// Mid-turn this turn's own start counts; at a turn start only earlier
+    /// ones do.
+    fn undo_target(&self, mid_turn: bool, rest: impl Fn(&T) -> bool) -> Option<usize> {
+        let end = self.cursor + usize::from(mid_turn);
+        self.entries[..end].iter().rposition(rest)
+    }
+
+    fn redo_target(&self, rest: impl Fn(&T) -> bool) -> Option<usize> {
+        let from = self.cursor + 1;
+        self.entries[from..].iter().position(rest).map(|i| from + i)
+    }
+}
+
+/// Where undo and redo may stop. Against the computer not on a turn of its
+/// own: stopped there, it would at once play the same reply again.
+fn resting_point(computer: Option<Side>) -> impl Fn(&GameState) -> bool {
+    move |state| state.phase() != Phase::Playing || computer != Some(state.current_side())
 }
 
 pub struct LiveSession {
@@ -92,6 +110,21 @@ pub struct LiveSession {
 }
 
 impl LiveSession {
+    /// A game against the computer, which plays `computer`. It starts where
+    /// setup ends, both sides having followed the built-in standard opening,
+    /// because the computer cannot place its own gems yet. The placements are
+    /// in the record but not in the undo history.
+    pub fn against_computer(computer: Side) -> Self {
+        let mut session = Self::new_local();
+        openings::play_standard_setup(session.client.as_mut())
+            .expect("the built-in openings are validated by a test");
+        session.kind = MatchKind::VsComputer { computer };
+        session
+            .resync()
+            .expect("a set-up position must report its legal actions");
+        session
+    }
+
     pub fn new_local() -> Self {
         let client: Box<dyn EngineClient> = Box::new(DirectEngineClient::standard());
         let state = client.snapshot();
@@ -163,6 +196,15 @@ impl LiveSession {
         Ok(result)
     }
 
+    /// The computer's action: the engine's own `Action`, checked by the same
+    /// engine and recorded for undo the same way as a person's.
+    pub fn apply_engine_action(&mut self, action: Action) -> Result<ActionResult, EngineError> {
+        self.history.truncate_redo();
+        let result = self.client.apply_engine_action(action)?;
+        self.after_commit()?;
+        Ok(result)
+    }
+
     pub fn end_turn(&mut self) -> Result<ActionResult, EngineError> {
         self.history.truncate_redo();
         let result = self.client.end_turn()?;
@@ -172,14 +214,16 @@ impl LiveSession {
 
     pub fn undo(&mut self) -> Result<(), EngineError> {
         let mid_turn = self.is_mid_turn();
-        match self.history.undo(mid_turn) {
+        let rest = resting_point(self.computer_side());
+        match self.history.undo(mid_turn, rest) {
             Some(snapshot) => self.load(snapshot),
             None => Ok(()),
         }
     }
 
     pub fn redo(&mut self) -> Result<(), EngineError> {
-        match self.history.redo() {
+        let rest = resting_point(self.computer_side());
+        match self.history.redo(rest) {
             Some(snapshot) => self.load(snapshot),
             None => Ok(()),
         }
@@ -210,6 +254,24 @@ impl LiveSession {
 
     pub fn kind(&self) -> MatchKind {
         self.kind
+    }
+
+    /// The side the computer plays, in a game against it.
+    pub fn computer_side(&self) -> Option<Side> {
+        match self.kind {
+            MatchKind::VsComputer { computer } => Some(computer),
+            MatchKind::LocalHotseat | MatchKind::Online => None,
+        }
+    }
+
+    pub fn computer_to_move(&self) -> bool {
+        self.view.phase == GamePhase::Playing
+            && self.computer_side() == Some(self.view.current_side)
+    }
+
+    /// The authoritative state, as of the last refresh.
+    pub fn state(&self) -> &GameState {
+        &self.state
     }
 
     pub fn view(&self) -> &GameView {
@@ -259,11 +321,13 @@ impl LiveSession {
     }
 
     pub fn can_undo(&self) -> bool {
-        self.history.can_undo(self.is_mid_turn())
+        let rest = resting_point(self.computer_side());
+        self.history.can_undo(self.is_mid_turn(), rest)
     }
 
     pub fn can_redo(&self) -> bool {
-        self.history.can_redo(self.is_mid_turn())
+        let rest = resting_point(self.computer_side());
+        self.history.can_redo(self.is_mid_turn(), rest)
     }
 
     /// A voluntary end of turn is offered only once a primary action or
@@ -281,13 +345,18 @@ impl LiveSession {
 mod tests {
     use super::*;
 
+    /// A history that may stop anywhere, as in hotseat.
+    fn any(_: &i32) -> bool {
+        true
+    }
+
     #[test]
     fn undo_mid_turn_reloads_this_turns_start_without_moving_the_cursor() {
         // INT-069
         let mut h = TurnHistory::new(0);
         h.record_turn_start(1);
-        assert_eq!(h.undo(true), Some(1));
-        assert_eq!(h.undo(true), Some(1), "repeatable, same turn");
+        assert_eq!(h.undo(true, any), Some(1));
+        assert_eq!(h.undo(true, any), Some(1), "repeatable, same turn");
     }
 
     #[test]
@@ -296,12 +365,12 @@ mod tests {
         let mut h = TurnHistory::new(0);
         h.record_turn_start(1);
         h.record_turn_start(2);
-        assert_eq!(h.undo(false), Some(1));
-        assert_eq!(h.undo(false), Some(0));
-        assert_eq!(h.undo(false), None, "nothing before the baseline");
-        assert_eq!(h.redo(), Some(1));
-        assert_eq!(h.redo(), Some(2));
-        assert_eq!(h.redo(), None);
+        assert_eq!(h.undo(false, any), Some(1));
+        assert_eq!(h.undo(false, any), Some(0));
+        assert_eq!(h.undo(false, any), None, "nothing before the baseline");
+        assert_eq!(h.redo(any), Some(1));
+        assert_eq!(h.redo(any), Some(2));
+        assert_eq!(h.redo(any), None);
     }
 
     #[test]
@@ -309,19 +378,36 @@ mod tests {
         // INT-070: like any editor's undo stack
         let mut h = TurnHistory::new(0);
         h.record_turn_start(1);
-        assert_eq!(h.undo(false), Some(0));
-        assert!(h.can_redo(false));
+        assert_eq!(h.undo(false, any), Some(0));
+        assert!(h.can_redo(false, any));
         h.truncate_redo();
-        assert!(!h.can_redo(false));
+        assert!(!h.can_redo(false, any));
     }
 
     #[test]
     fn redo_is_only_offered_at_a_turn_start() {
         let mut h = TurnHistory::new(0);
         h.record_turn_start(1);
-        h.undo(false);
-        assert!(h.can_redo(false));
-        assert!(!h.can_redo(true));
+        h.undo(false, any);
+        assert!(h.can_redo(false, any));
+        assert!(!h.can_redo(true, any));
+    }
+
+    #[test]
+    fn undo_and_redo_pass_over_the_turns_they_may_not_stop_on() {
+        // Even numbers stand for the person's turn starts, odd for the computer's.
+        let even = |n: &i32| n % 2 == 0;
+        let mut h = TurnHistory::new(1);
+        for turn in 2..=4 {
+            h.record_turn_start(turn);
+        }
+        assert_eq!(h.undo(false, even), Some(2), "over the 3");
+        assert!(!h.can_undo(false, even), "only the computer's 1 is earlier");
+        assert_eq!(h.undo(false, even), None);
+        assert_eq!(h.redo(even), Some(4));
+        assert_eq!(h.redo(even), None);
+        h.record_turn_start(5);
+        assert_eq!(h.undo(true, even), Some(4), "mid-turn on an odd entry");
     }
 
     #[test]

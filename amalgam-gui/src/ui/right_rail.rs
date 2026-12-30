@@ -260,6 +260,20 @@ fn terminal(ui: &mut Ui, rect: Rect, page: &mut GamePage, theme: &Theme) {
     }
 }
 
+/// The console's line about whose turn it is during play.
+fn to_play(page: &GamePage) -> String {
+    let side = side_name(page.presented_side());
+    if page.session.computer_side().is_none() {
+        format!("{side} to play")
+    } else if page.computer_stopped() {
+        "The computer stopped".to_owned()
+    } else if page.computer_is_thinking() {
+        "Computer is thinking\u{2026}".to_owned()
+    } else {
+        format!("Your turn \u{b7} {side}")
+    }
+}
+
 fn console(
     ui: &mut Ui,
     rect: Rect,
@@ -307,10 +321,7 @@ fn console(
                 view.total_setup_placements
             ),
         ),
-        GamePhase::Playing => (
-            format!("TURN {}", view.turn_number),
-            format!("{} to play", side_name(page.presented_side())),
-        ),
+        GamePhase::Playing => (format!("TURN {}", view.turn_number), to_play(page)),
         GamePhase::GameOver => ("GAME OVER".to_owned(), "Undo to continue".to_owned()),
     };
     let mid = pos2(rect.center().x, row1 + 17.0);

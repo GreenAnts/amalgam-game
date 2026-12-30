@@ -147,6 +147,17 @@ fn clusters(ui: &Ui, page: &GamePage, layout: &GameLayout, theme: &Theme) {
     );
 }
 
+/// Who a player tag names: the side, or in a game against the computer the
+/// person and the computer (the tag's glyph still says which side is which).
+fn player_name(page: &GamePage, side: Side) -> &'static str {
+    match page.session.computer_side() {
+        None => side_name(side),
+        Some(computer) if computer != side => "You",
+        Some(_) if page.computer_is_thinking() => "Thinking\u{2026}",
+        Some(_) => "Computer",
+    }
+}
+
 /// A player's identity tag and clock. Ratings and the connection indicator
 /// are online-only decorations and are simply not drawn in local play.
 fn cluster(ui: &Ui, theme: &Theme, page: &GamePage, side: Side, ident: Rect, clock: Rect) {
@@ -183,7 +194,7 @@ fn cluster(ui: &Ui, theme: &Theme, page: &GamePage, side: Side, ident: Rect, clo
     painter.text(
         pos2(ident.min.x + 30.0, ident.center().y),
         Align2::LEFT_CENTER,
-        side_name(side),
+        player_name(page, side),
         theme.font(FontRole::PlayerName),
         if active { p.text } else { p.text_dim },
     );
@@ -227,7 +238,7 @@ fn ability_chip(ui: &Ui, page: &mut GamePage, env: &Env, rect: Rect, ability: Ab
     let (theme, painter) = (env.theme, ui.painter());
     let p = &theme.palette;
     let state = page.ability_state(ability);
-    let usable = state == AbilityState::Available && !page.is_animating();
+    let usable = state == AbilityState::Available && page.takes_input();
     let active = page.interaction.active_ability() == Some(ability);
     let response = hit(ui, rect, ("ability", ability as u8), usable);
     let hovered = usable && response.hovered();
@@ -286,6 +297,9 @@ fn ability_chip(ui: &Ui, page: &mut GamePage, env: &Env, rect: Rect, ability: Ab
         .label(KeyAction::Game(Command::Ability(ability)))
         .unwrap_or_default();
     let tooltip = match state {
+        _ if page.session.computer_to_move() => {
+            format!("{}: it is the computer's turn ({key})", ability.label())
+        }
         AbilityState::Available => format!("{} ({key})", ability.label()),
         AbilityState::NoOptions => format!("{} has no option right now ({key})", ability.label()),
     };

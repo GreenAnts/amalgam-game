@@ -5,6 +5,7 @@
 mod anim;
 mod areas;
 mod command;
+mod computer;
 mod interaction;
 mod plans;
 mod session;
@@ -19,12 +20,16 @@ use crate::openings::{Opening, OpeningBook};
 use crate::terminal::{TerminalEffect, TerminalEnvironment};
 use crate::theme::Theme;
 use amalgam_client::{ActionIntent, EngineError, GamePhase};
-use amalgam_engine::{Coord, Side, WinResult};
+use amalgam_engine::{Action, Coord, Side, WinResult};
 use anim::{resting_sprites, Transition};
+use computer::{Computer, Step};
 use eframe::egui::{self, Key};
 use plans::SetupPlans;
+use std::time::Duration;
 
 const TOAST_SECONDS: f64 = 3.0;
+/// How often to look for the computer's answer while it searches.
+const COMPUTER_POLL: Duration = Duration::from_millis(50);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RailTab {
@@ -120,11 +125,25 @@ pub struct GamePage {
     plans: SetupPlans,
     notation: Vec<String>,
     cache_revision: u64,
+    /// The opponent in a game against the computer; idle otherwise.
+    computer: Computer,
+    /// Whether the person has changed this game, which is what leaving a game
+    /// against the computer would lose.
+    touched: bool,
 }
 
 impl GamePage {
+    /// A hotseat game, from the first placement.
     pub fn new(theme: &Theme, openings: OpeningBook) -> Self {
-        let session = LiveSession::new_local();
+        Self::with_session(LiveSession::new_local(), theme, openings)
+    }
+
+    /// A game against the computer, which plays `computer`.
+    pub fn against_computer(theme: &Theme, openings: OpeningBook, computer: Side) -> Self {
+        Self::with_session(LiveSession::against_computer(computer), theme, openings)
+    }
+
+    fn with_session(session: LiveSession, theme: &Theme, openings: OpeningBook) -> Self {
         let interaction = Interaction::resting(session.phase());
         let mut page = Self {
             session,
@@ -143,6 +162,8 @@ impl GamePage {
             plans: SetupPlans::default(),
             notation: Vec::new(),
             cache_revision: u64::MAX,
+            computer: Computer::new(),
+            touched: false,
         };
         page.refresh_caches();
         page
@@ -170,6 +191,9 @@ impl GamePage {
             } else {
                 ctx.request_repaint_after(std::time::Duration::from_millis(250));
             }
+        }
+        if let Some(delay) = self.advance_computer() {
+            ctx.request_repaint_after(delay);
         }
         self.refresh_caches();
         self.advance_plans();
@@ -214,10 +238,17 @@ impl GamePage {
         if self.is_animating() {
             return; // MOV-12: input waits for the presentation to finish
         }
+        // The board is the computer's until its turn ends. If it has stopped,
+        // undoing is how the person gets the board back.
+        if self.session.computer_to_move() && !(command == Command::Undo && self.computer_stopped())
+        {
+            return;
+        }
         match command {
             Command::EndTurn => {
                 if self.session.can_end_turn() {
                     let result = self.session.end_turn();
+                    self.touched |= result.is_ok();
                     self.after_untransitioned(result.map(|_| ()));
                 }
             }
@@ -258,15 +289,8 @@ impl GamePage {
             Ok(_) => {
                 let transition =
                     Transition::new(&before, &self.session.view().pieces, intent, self.motion);
-                self.interaction = Interaction::resting(self.session.phase());
-                if transition.duration() > 0.0 {
-                    self.running = Some(Running {
-                        transition,
-                        started: self.now,
-                        side_before,
-                    });
-                }
-                self.invalidate();
+                self.touched = true;
+                self.present(transition, side_before);
                 true
             }
             Err(err) => {
@@ -274,6 +298,19 @@ impl GamePage {
                 false
             }
         }
+    }
+
+    /// Shows an accepted action: a fresh interaction, and its animation.
+    fn present(&mut self, transition: Transition, side_before: Side) {
+        self.interaction = Interaction::resting(self.session.phase());
+        if transition.duration() > 0.0 {
+            self.running = Some(Running {
+                transition,
+                started: self.now,
+                side_before,
+            });
+        }
+        self.invalidate();
     }
 
     /// State changed without a visual transition (end turn, undo, redo).
@@ -299,12 +336,14 @@ impl GamePage {
     }
 
     pub fn run_terminal_line(&mut self, line: &str) {
+        let before = self.session.state().clone();
         let effect = self.terminal.execute(line, self.session.engine_mut());
         // The terminal drives the same engine; adopt whatever it did.
         if let Err(err) = self.session.resync() {
             self.terminal
                 .push_line(format!("state refresh failed: {err}"));
         }
+        self.touched |= *self.session.state() != before;
         self.running = None;
         self.plans.clear();
         self.interaction = Interaction::resting(self.session.phase());
@@ -370,6 +409,65 @@ impl GamePage {
         }
     }
 
+    // ---- the computer opponent -------------------------------------------------
+
+    /// Moves the computer's turn along without ever waiting for it: starts a
+    /// search, or applies the action a search has found. Returns how soon to
+    /// look again, while there is something to look for.
+    fn advance_computer(&mut self) -> Option<Duration> {
+        if self.is_animating() || !self.session.computer_to_move() {
+            return None;
+        }
+        let revision = self.session.revision();
+        match self
+            .computer
+            .step(revision, || self.session.state().clone())
+        {
+            Step::Wait => (!self.computer.gave_up(revision)).then_some(COMPUTER_POLL),
+            Step::Play(action) => {
+                self.play_computer(action);
+                Some(Duration::ZERO)
+            }
+            Step::GiveUp(why) => {
+                self.toast_error(format!("The computer stopped: {why}"));
+                Some(Duration::ZERO)
+            }
+        }
+    }
+
+    /// Applies what the computer chose and shows it like any other action.
+    fn play_computer(&mut self, action: Action) {
+        let before = self.session.view().pieces.clone();
+        let side_before = self.session.side();
+        match self.session.apply_engine_action(action) {
+            Ok(_) => {
+                let transition =
+                    Transition::between(&before, &self.session.view().pieces, self.motion);
+                self.present(transition, side_before);
+            }
+            Err(err) => {
+                // It came from a search of this very position, so this is a
+                // fault. Stop, rather than choose the same action again.
+                self.reject(&err);
+                self.computer.give_up(self.session.revision());
+            }
+        }
+    }
+
+    /// The computer could not take its turn; the person can only undo.
+    pub fn computer_stopped(&self) -> bool {
+        self.session.computer_to_move() && self.computer.gave_up(self.session.revision())
+    }
+
+    /// Whether the turn on show is the computer's and it is at work on it: from
+    /// when the person's last action has been shown until the computer's own
+    /// have.
+    pub fn computer_is_thinking(&self) -> bool {
+        self.session.computer_side() == Some(self.presented_side())
+            && (self.is_animating() || self.session.phase() == GamePhase::Playing)
+            && !self.computer_stopped()
+    }
+
     pub fn select_tab(&mut self, tab: RailTab) {
         if tab.available(self.session.kind()) {
             self.tab = tab;
@@ -400,7 +498,7 @@ impl GamePage {
     // ---- hover ---------------------------------------------------------------
 
     pub fn update_hover(&mut self, pointer: Pointer) {
-        if self.is_animating() {
+        if !self.takes_input() {
             self.hover = Hover::default();
             return;
         }
@@ -486,6 +584,12 @@ impl GamePage {
         self.running.is_some()
     }
 
+    /// Whether the board takes the person's moves: not while an action is being
+    /// shown (MOV-12), nor on the computer's turn.
+    pub fn takes_input(&self) -> bool {
+        !self.is_animating() && !self.session.computer_to_move()
+    }
+
     /// The side the UI should show as active: during a presentation it is still
     /// the side that just acted (MOV-12).
     pub fn presented_side(&self) -> Side {
@@ -513,26 +617,29 @@ impl GamePage {
 
     /// True once leaving would throw away play: any placement made, or a
     /// position being played. A pristine setup or a finished game is not.
+    /// A game against the computer starts in play, perhaps with the computer
+    /// to move, and there only what the person has done counts.
     pub fn in_progress(&self) -> bool {
         match self.session.phase() {
             // `setup_step` is the 1-based number of the placement being made,
             // so the first placement is step 1 and nothing has been done yet.
             GamePhase::Setup => self.session.view().setup_step > 1,
-            GamePhase::Playing => true,
+            GamePhase::Playing => self.session.computer_side().is_none() || self.touched,
             GamePhase::GameOver => false,
         }
     }
 
     pub fn can_end_turn(&self) -> bool {
-        !self.is_animating() && self.session.can_end_turn()
+        self.takes_input() && self.session.can_end_turn()
     }
 
     pub fn can_undo(&self) -> bool {
-        !self.is_animating() && self.session.can_undo()
+        (self.takes_input() || (!self.is_animating() && self.computer_stopped()))
+            && self.session.can_undo()
     }
 
     pub fn can_redo(&self) -> bool {
-        !self.is_animating() && self.session.can_redo()
+        self.takes_input() && self.session.can_redo()
     }
 
     pub fn ability_state(&self, ability: Ability) -> AbilityState {
@@ -545,7 +652,10 @@ mod tests {
     use super::interaction::Targeting;
     use super::*;
     use crate::theme::{ColorMode, Motion, ThemeId};
-    use amalgam_engine::PieceKind;
+    use amalgam_cli::driver::Depth;
+    use amalgam_client::{DirectEngineClient, EngineClient};
+    use amalgam_engine::{Board, GameState, Piece, PieceKind};
+    use std::time::Instant;
 
     fn instant_page() -> GamePage {
         let mut theme = Theme::resolve(ThemeId::Default, ColorMode::Dark);
@@ -1024,5 +1134,293 @@ mod tests {
         assert!(RailTab::ALL.contains(&RailTab::Chat));
         assert!(!RailTab::Chat.available(MatchKind::LocalHotseat));
         assert!(RailTab::Chat.available(MatchKind::Online));
+    }
+
+    // ---- the computer opponent -------------------------------------------------
+
+    /// A game against the computer, searching one turn ahead so that a debug
+    /// build answers quickly.
+    fn computer_page(computer: Side, motion: Motion) -> GamePage {
+        let mut theme = Theme::resolve(ThemeId::Default, ColorMode::Dark);
+        theme.motion = motion;
+        let mut page = GamePage::against_computer(&theme, OpeningBook::load(None).0, computer);
+        page.computer.depth = Depth::new(1).expect("one is not zero");
+        page
+    }
+
+    /// Moves the computer's turn along until `done`, as frames would.
+    fn drive_computer(page: &mut GamePage, done: impl Fn(&GamePage) -> bool) {
+        let started = Instant::now();
+        while !done(page) {
+            assert!(
+                started.elapsed() < Duration::from_secs(120),
+                "the computer is taking too long"
+            );
+            assert!(
+                page.advance_computer().is_some(),
+                "nothing left to wait for"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn let_computer_play(page: &mut GamePage) {
+        drive_computer(page, |page| !page.session.computer_to_move());
+    }
+
+    /// The first move on offer, clicked, and the turn ended if it is still
+    /// the mover's.
+    fn take_a_turn(page: &mut GamePage) {
+        let side = page.session.side();
+        let (from, to) = page
+            .facts()
+            .options
+            .iter()
+            .find_map(|o| match o.action {
+                ActionIntent::Move { from, to } => Some((from, to)),
+                _ => None,
+            })
+            .expect("a move is on offer");
+        page.dispatch(Command::Click(from));
+        page.dispatch(Command::Click(to));
+        if page.session.side() == side && page.session.phase() == GamePhase::Playing {
+            page.dispatch(Command::EndTurn);
+        }
+    }
+
+    #[test]
+    fn a_game_against_the_computer_starts_in_play_from_the_standard_opening() {
+        let page = computer_page(Side::Circle, Motion::INSTANT);
+        assert_eq!(page.session.phase(), GamePhase::Playing);
+        assert_eq!(page.session.side(), Side::Square, "Squares move first");
+        let mut reference = instant_page();
+        reference.run_terminal_line(":scenario standard");
+        assert_eq!(standard_position(&page), standard_position(&reference));
+        assert!(
+            !page.session.can_undo(),
+            "setup is not the person's to undo"
+        );
+        assert!(page.takes_input() && !page.computer_is_thinking());
+    }
+
+    #[test]
+    fn the_computer_moves_first_when_it_plays_squares_and_hands_over() {
+        let mut page = computer_page(Side::Square, Motion::INSTANT);
+        assert!(page.computer_is_thinking() && !page.takes_input());
+        let_computer_play(&mut page);
+        assert_eq!(page.session.side(), Side::Circle);
+        assert!(page.takes_input() && !page.computer_is_thinking());
+        assert!(
+            !page.session.can_undo(),
+            "there is no turn of the person's to go back to"
+        );
+        assert!(
+            !page.in_progress(),
+            "its opening move is not theirs to lose"
+        );
+        take_a_turn(&mut page);
+        assert!(page.in_progress());
+    }
+
+    #[test]
+    fn the_board_takes_no_input_on_the_computers_turn() {
+        let mut page = computer_page(Side::Square, Motion::INSTANT);
+        let before = page.session.view().pieces.clone();
+        // Everything that would act for the computer, or look at its options.
+        let own = before
+            .iter()
+            .find(|p| p.side == Side::Square)
+            .expect("a piece")
+            .coord;
+        page.dispatch(Command::Click(own));
+        assert_eq!(page.interaction, Interaction::Idle);
+        page.dispatch(Command::Ability(Ability::Swap));
+        assert_eq!(page.interaction, Interaction::Idle);
+        page.dispatch(Command::EndTurn);
+        page.dispatch(Command::Undo);
+        page.dispatch(Command::Redo);
+        page.update_hover(at_coord(own));
+        assert_eq!(page.hovered(), None);
+        assert!(!page.can_end_turn() && !page.can_undo() && !page.can_redo());
+        assert_eq!(page.session.view().pieces, before);
+        assert_eq!(page.session.side(), Side::Square);
+    }
+
+    #[test]
+    fn the_computer_answers_a_turn_and_undo_and_redo_pass_over_the_answer() {
+        let mut page = computer_page(Side::Circle, Motion::INSTANT);
+        let start = standard_position(&page);
+        take_a_turn(&mut page);
+        assert_eq!(page.session.side(), Side::Circle);
+        let after_mine = standard_position(&page);
+        assert!(!page.can_undo(), "not while it is thinking");
+
+        let_computer_play(&mut page);
+        assert_eq!(page.session.side(), Side::Square);
+        assert_eq!(page.session.view().turn_number, 2);
+        let answered = standard_position(&page);
+        assert_ne!(answered, after_mine, "the computer moved");
+
+        page.dispatch(Command::Undo);
+        assert_eq!(standard_position(&page), start, "both turns are taken back");
+        assert!(page.takes_input() && !page.can_undo());
+        page.dispatch(Command::Redo);
+        assert_eq!(standard_position(&page), answered, "the same answer");
+        assert!(!page.can_redo() && page.takes_input());
+    }
+
+    #[test]
+    fn the_computers_action_is_shown_before_it_is_the_persons_turn() {
+        let mut page = computer_page(Side::Square, Motion::STANDARD);
+        drive_computer(&mut page, GamePage::is_animating);
+        assert_eq!(page.presented_side(), Side::Square);
+        assert!(page.computer_is_thinking() && !page.takes_input());
+        assert_eq!(page.advance_computer(), None, "one action at a time");
+    }
+
+    #[test]
+    fn a_computer_that_has_stopped_leaves_the_person_only_undo() {
+        let mut page = computer_page(Side::Circle, Motion::INSTANT);
+        let start = standard_position(&page);
+        take_a_turn(&mut page);
+        page.computer.give_up(page.session.revision());
+        assert!(page.computer_stopped() && !page.computer_is_thinking());
+        assert_eq!(page.advance_computer(), None, "it does not try again");
+        page.dispatch(Command::EndTurn);
+        assert_eq!(page.session.side(), Side::Circle, "not the person's to end");
+        assert!(page.can_undo());
+        page.dispatch(Command::Undo);
+        assert_eq!(standard_position(&page), start);
+        assert!(!page.computer_stopped() && page.takes_input());
+    }
+
+    #[test]
+    fn a_computer_with_nothing_to_play_says_so() {
+        let mut page = computer_page(Side::Circle, Motion::INSTANT);
+        // Circles to move with no piece on the board.
+        let lone = (Coord::new(0, 0), Piece::new(PieceKind::Ruby, Side::Square));
+        let state = GameState::from_position(&Board::standard(), [lone], Side::Circle)
+            .expect("a legal position");
+        page.session
+            .engine_mut()
+            .load_state(state)
+            .expect("it loads");
+        page.session.resync().expect("it reports its actions");
+        drive_computer(&mut page, GamePage::computer_stopped);
+        assert!(page.toast.as_ref().is_some_and(|t| t.error));
+        assert_eq!(page.advance_computer(), None);
+    }
+
+    /// A win leaves the winner as the side to move, so a game the computer has
+    /// won must not be mistaken for one that is still on its turn.
+    #[test]
+    fn a_game_the_computer_wins_stops_it_and_can_be_taken_back() {
+        let mut page = computer_page(Side::Square, Motion::INSTANT);
+        // Squares can take the only pearl in two actions. A portal does not
+        // count for elimination, so moving it saves nothing.
+        let portal = Coord::new(-6, 6);
+        let pieces = [
+            (Coord::new(0, 0), Piece::new(PieceKind::Ruby, Side::Square)),
+            (Coord::new(1, 0), Piece::new(PieceKind::Ruby, Side::Square)),
+            (Coord::new(3, 3), Piece::new(PieceKind::Pearl, Side::Circle)),
+            (portal, Piece::new(PieceKind::Portal, Side::Circle)),
+        ];
+        let state = GameState::from_position(&Board::standard(), pieces, Side::Circle)
+            .expect("a legal position");
+        page.session
+            .engine_mut()
+            .load_state(state.clone())
+            .expect("it loads");
+        page.session.resync().expect("it reports its actions");
+
+        let to = page
+            .facts()
+            .options
+            .iter()
+            .find_map(|o| match o.action {
+                ActionIntent::Move { from, to } if from == portal => Some(to),
+                _ => None,
+            })
+            .expect("the portal can move");
+        page.dispatch(Command::Click(portal));
+        page.dispatch(Command::Click(to));
+        if page.session.side() == Side::Circle {
+            page.dispatch(Command::EndTurn);
+        }
+        let_computer_play(&mut page);
+
+        let winner = |page: &GamePage| page.winner().map(|w| w.winner);
+        assert_eq!(winner(&page), Some(Side::Square));
+        assert!(page.takes_input() && !page.in_progress());
+        assert_eq!(page.advance_computer(), None);
+        page.dispatch(Command::Undo);
+        assert_eq!(page.session.state(), &state);
+        // Back on the person's turn, where it stays. As in hotseat, redo does
+        // not reach into a turn that a win cut short.
+        assert_eq!(page.advance_computer(), None);
+        assert!(!page.can_redo());
+    }
+
+    #[test]
+    fn a_terminal_command_that_changes_the_game_counts_as_the_persons_doing() {
+        let mut page = computer_page(Side::Circle, Motion::INSTANT);
+        page.run_terminal_line(":state");
+        assert!(!page.in_progress());
+        page.run_terminal_line(":bot 1");
+        assert!(page.in_progress());
+    }
+
+    /// The computer's actions are drawn from the positions alone. For each
+    /// action on offer in these positions that has to come out the same as
+    /// drawing it from the intent.
+    #[test]
+    fn drawing_an_action_from_the_positions_matches_drawing_it_from_the_intent() {
+        let drawn = |transition: &Transition, t: f32| {
+            let mut sprites: Vec<String> = transition
+                .sprites(t)
+                .iter()
+                .map(|s| format!("{s:?}"))
+                .collect();
+            sprites.sort();
+            sprites
+        };
+        let mut compared = 0;
+        for scenario in [
+            "standard",
+            "fire_basic",
+            "fire_portal",
+            "launch",
+            "sap",
+            "swap",
+            "wave",
+            "tactic_launch_chain",
+            "tactic_swap_capture",
+        ] {
+            let mut page = instant_page();
+            load_scenario(&mut page, scenario);
+            let before = page.session.view().pieces.clone();
+            for option in page.session.options() {
+                let mut engine = DirectEngineClient::standard();
+                engine
+                    .load_state(page.session.state().clone())
+                    .expect("it loads");
+                engine.apply(option.action).expect("an offered action");
+                let after = engine.view().pieces;
+                let motion = Motion::STANDARD;
+                let by_intent = Transition::new(&before, &after, option.action, motion);
+                let by_positions = Transition::between(&before, &after, motion);
+                assert_eq!(by_intent.duration(), by_positions.duration());
+                for t in [0.0, motion.slide_s / 2.0, by_intent.duration()] {
+                    assert_eq!(
+                        drawn(&by_intent, t),
+                        drawn(&by_positions, t),
+                        "{scenario}: {:?} at {t}",
+                        option.action
+                    );
+                }
+                compared += 1;
+            }
+        }
+        assert!(compared > 100, "only {compared} actions compared");
     }
 }

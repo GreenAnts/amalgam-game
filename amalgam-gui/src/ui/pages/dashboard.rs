@@ -5,15 +5,15 @@
 //! hidden (NAV-15).
 
 use super::{frame, Env, Header};
-use crate::theme::{with_alpha, FontRole};
+use crate::theme::FontRole;
 use crate::ui::widgets::{button, divider, hit, muted, panel, spaced_text, ButtonStyle};
 use crate::ui::ShellAction;
+use amalgam_engine::Side;
 use eframe::egui::{pos2, vec2, Align2, Painter, Rect, Ui};
 
 const GAP: f32 = 20.0;
 const CARD_HEIGHT: f32 = 156.0;
 const OFFLINE: &str = "Offline \u{2014} log in to access multiplayer features";
-const PLANNED_BOT: &str = "Planned: the computer opponent has not been built yet";
 
 pub fn show(ui: &Ui, rect: Rect, env: &Env, actions: &mut Vec<ShellAction>) {
     let body = frame(
@@ -36,6 +36,7 @@ pub fn show(ui: &Ui, rect: Rect, env: &Env, actions: &mut Vec<ShellAction>) {
         ui,
         Rect::from_min_size(origin, vec2(card_width, CARD_HEIGHT)),
         env,
+        actions,
     );
     sandbox(
         ui,
@@ -73,23 +74,22 @@ pub fn show(ui: &Ui, rect: Rect, env: &Env, actions: &mut Vec<ShellAction>) {
 
 /// Panel with a title and a one-line description; returns the area left for
 /// controls.
-fn card(painter: &Painter, rect: Rect, env: &Env, title: &str, subtitle: &str, dim: bool) -> Rect {
+fn card(painter: &Painter, rect: Rect, env: &Env, title: &str, subtitle: &str) -> Rect {
     let p = &env.theme.palette;
     panel(painter, rect, p.surface1, p.border_soft, 8.0);
-    let ink = |c| if dim { muted(c) } else { c };
     painter.text(
         pos2(rect.min.x + 22.0, rect.min.y + 28.0),
         Align2::LEFT_CENTER,
         title,
         env.theme.font(FontRole::Title),
-        ink(p.text),
+        p.text,
     );
     painter.text(
         pos2(rect.min.x + 22.0, rect.min.y + 54.0),
         Align2::LEFT_CENTER,
         subtitle,
         env.theme.font(FontRole::Body),
-        ink(p.text_dim),
+        p.text_dim,
     );
     Rect::from_min_max(
         pos2(rect.min.x + 22.0, rect.min.y + 76.0),
@@ -97,61 +97,55 @@ fn card(painter: &Painter, rect: Rect, env: &Env, title: &str, subtitle: &str, d
     )
 }
 
-/// The single-player card: a human against the computer. It stays inert until
-/// the bot driver exists (AGENTS.md, "A front end drives a bot"); what a
-/// person plays against, its levels and start layouts, is the owner's
-/// decision, so nothing here picks a difficulty.
-fn vs_computer(ui: &Ui, rect: Rect, env: &Env) {
+/// The single-player card: a human against the computer. Which side the
+/// computer takes, and its levels and start layouts, are the owner's open
+/// decisions: the person picks a side, and there is no level to pick yet.
+fn vs_computer(ui: &Ui, rect: Rect, env: &Env, actions: &mut Vec<ShellAction>) {
     let painter = ui.painter();
-    let p = &env.theme.palette;
     let controls = card(
         painter,
         rect,
         env,
         "Vs Computer",
         "Play against the engine.",
-        true,
     );
     let gap = 10.0;
-    let select = Rect::from_min_size(controls.min, vec2((controls.width() - gap) * 0.58, 36.0));
-    let response = hit(ui, select, "difficulty", false);
-    panel(
-        painter,
-        select,
-        with_alpha(p.surface_deep, 110),
-        with_alpha(p.border_soft, 90),
-        6.0,
+    let width = (controls.width() - gap) / 2.0;
+    let choices = [
+        (Side::Square, "Play Squares", "You move first"),
+        (Side::Circle, "Play Circles", "The computer moves first"),
+    ];
+    for (i, (person, label, tooltip)) in choices.into_iter().enumerate() {
+        let start = Rect::from_min_size(
+            controls.min + vec2(i as f32 * (width + gap), 0.0),
+            vec2(width, 36.0),
+        );
+        if button(
+            ui,
+            env.theme,
+            start,
+            ("start-vs-computer", i),
+            label,
+            ButtonStyle::Primary,
+            true,
+            tooltip,
+        ) {
+            actions.push(ShellAction::PlayComputer {
+                computer: person.opposite(),
+            });
+        }
+    }
+    let levels = Rect::from_min_size(
+        pos2(controls.min.x, controls.min.y + 42.0),
+        vec2(controls.width(), 16.0),
     );
+    hit(ui, levels, "difficulty", false).on_hover_text("Difficulty levels are planned");
     painter.text(
-        pos2(select.min.x + 12.0, select.center().y),
+        levels.left_center(),
         Align2::LEFT_CENTER,
-        "Difficulty",
-        env.theme.font(FontRole::Body),
-        muted(p.text_faint),
-    );
-    response.on_hover_text(PLANNED_BOT);
-    let start = Rect::from_min_max(
-        pos2(select.max.x + gap, controls.min.y),
-        pos2(controls.max.x, controls.min.y + 36.0),
-    );
-    button(
-        ui,
-        env.theme,
-        start,
-        "start-vs-computer",
-        "Start Game",
-        ButtonStyle::Primary,
-        false,
-        PLANNED_BOT,
-    );
-    spaced_text(
-        painter,
-        pos2(rect.max.x - 16.0, rect.min.y + 20.0),
-        Align2::RIGHT_CENTER,
-        "PLANNED",
-        env.theme.font(FontRole::Micro),
-        p.text_faint,
-        1.0,
+        "Difficulty: one level for now",
+        env.theme.font(FontRole::Caption),
+        muted(env.theme.palette.text_faint),
     );
 }
 
@@ -164,7 +158,6 @@ fn sandbox(ui: &Ui, rect: Rect, env: &Env, actions: &mut Vec<ShellAction>) {
         env,
         "Sandbox",
         "Hotseat play, and a free board.",
-        false,
     );
     let open = Rect::from_min_size(controls.min, vec2(controls.width(), 40.0));
     if button(

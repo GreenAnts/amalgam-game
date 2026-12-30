@@ -18,6 +18,7 @@ use crate::game::GamePage;
 use crate::keys::{KeyAction, KeyMap};
 use crate::nav::{Page, Workbench};
 use crate::theme::{ColorMode, Theme, ThemeId};
+use amalgam_engine::Side;
 use eframe::egui::Ui;
 use layout::GameLayout;
 
@@ -34,6 +35,11 @@ pub enum ShellAction {
     SelectWorkbench(Workbench),
     /// Open the Workshop on its Sandbox workbench.
     OpenSandbox,
+    /// Start a game on the live match page against the computer, which takes
+    /// `computer`'s side.
+    PlayComputer {
+        computer: Side,
+    },
     /// Start a hotseat game on the Sandbox's board (SAN-12).
     StartHotseat,
     /// Leave the Sandbox's hotseat game for its editor (SAN-16).

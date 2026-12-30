@@ -87,6 +87,9 @@ impl AmalgamApp {
             ShellAction::Back => self.shell.back(&self.theme),
             ShellAction::SelectWorkbench(workbench) => self.shell.select_workbench(workbench),
             ShellAction::OpenSandbox => self.shell.open_sandbox(&self.theme),
+            ShellAction::PlayComputer { computer } => {
+                self.shell.play_computer(computer, &self.theme);
+            }
             ShellAction::StartHotseat => self.shell.start_hotseat(&self.theme),
             ShellAction::EndHotseat => self.shell.end_hotseat(),
             ShellAction::ConfirmLeave => self.shell.confirm_leave(&self.theme),

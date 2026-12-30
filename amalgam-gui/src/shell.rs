@@ -6,6 +6,7 @@ use crate::game::GamePage;
 use crate::nav::{Navigator, Outcome, Page, Workbench};
 use crate::openings::OpeningBook;
 use crate::theme::Theme;
+use amalgam_engine::Side;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Confirm {
@@ -21,6 +22,8 @@ pub struct Shell {
     pub game: Option<GamePage>,
     pub confirm: Option<Confirm>,
     openings: OpeningBook,
+    /// The side the computer takes in the game on the live match page.
+    computer_side: Side,
 }
 
 impl Shell {
@@ -30,6 +33,7 @@ impl Shell {
             game: None,
             confirm: None,
             openings,
+            computer_side: Side::Circle,
         }
     }
 
@@ -64,6 +68,13 @@ impl Shell {
         if self.nav.page() == Page::Workshop {
             self.select_workbench(Workbench::Sandbox);
         }
+    }
+
+    /// Opens the live match page on a new game against the computer, which
+    /// takes `computer`'s side.
+    pub fn play_computer(&mut self, computer: Side, theme: &Theme) {
+        self.computer_side = computer;
+        self.go(Page::Game, theme);
     }
 
     /// Starts a fresh standard-rules hotseat game on the Sandbox's board.
@@ -127,14 +138,18 @@ impl Shell {
         self.confirm = None;
     }
 
-    /// Entering the game page starts a fresh one; leaving any page drops its
-    /// game entirely, so no selection, highlight or session can go stale
-    /// (NAV-08, INT-022). A hotseat game is started on purpose, never on
-    /// arrival.
+    /// Entering the game page starts a fresh game against the computer;
+    /// leaving any page drops its game entirely, so no selection, highlight or
+    /// session can go stale (NAV-08, INT-022). A hotseat game is started on
+    /// purpose, never on arrival.
     fn arrived(&mut self, theme: &Theme) {
         if self.nav.page() == Page::Game {
             if self.game.is_none() {
-                self.game = Some(GamePage::new(theme, self.openings.clone()));
+                self.game = Some(GamePage::against_computer(
+                    theme,
+                    self.openings.clone(),
+                    self.computer_side,
+                ));
             }
         } else {
             self.game = None;
@@ -147,7 +162,7 @@ mod tests {
     use super::*;
     use crate::game::{Command, Interaction};
     use crate::theme::{ColorMode, Motion, ThemeId};
-    use amalgam_client::GamePhase;
+    use amalgam_client::{ActionIntent, GamePhase};
 
     fn theme() -> Theme {
         let mut theme = Theme::resolve(ThemeId::Default, ColorMode::Dark);
@@ -162,6 +177,20 @@ mod tests {
         page.dispatch(Command::Click(coord));
     }
 
+    fn make_a_move(page: &mut GamePage) {
+        let (from, to) = page
+            .facts()
+            .options
+            .iter()
+            .find_map(|o| match o.action {
+                ActionIntent::Move { from, to } => Some((from, to)),
+                _ => None,
+            })
+            .expect("a move is on offer");
+        page.dispatch(Command::Click(from));
+        page.dispatch(Command::Click(to));
+    }
+
     #[test]
     fn nav_01_launch_shows_the_dashboard_with_no_game() {
         let shell = Shell::launch(OpeningBook::load(None).0);
@@ -173,19 +202,24 @@ mod tests {
     fn entering_play_starts_a_game_and_an_untouched_one_leaves_silently() {
         let t = theme();
         let mut shell = Shell::launch(OpeningBook::load(None).0);
-        shell.go(Page::Game, &t);
-        assert!(shell.game.is_some());
-        shell.go(Page::Dashboard, &t);
-        assert!(shell.confirm.is_none());
-        assert!(shell.game.is_none());
+        // Whichever side the computer takes, even before it has moved.
+        for computer in [Side::Square, Side::Circle] {
+            shell.play_computer(computer, &t);
+            assert_eq!(shell.page(), Page::Game);
+            let game = shell.game.as_ref().expect("a game");
+            assert_eq!(game.session.computer_side(), Some(computer));
+            shell.go(Page::Dashboard, &t);
+            assert!(shell.confirm.is_none());
+            assert!(shell.game.is_none());
+        }
     }
 
     #[test]
     fn nav_07_08_leaving_a_game_in_progress_confirms_then_drops_it_entirely() {
         let t = theme();
         let mut shell = Shell::launch(OpeningBook::load(None).0);
-        shell.go(Page::Game, &t);
-        place_one_gem(shell.game.as_mut().unwrap());
+        shell.play_computer(Side::Circle, &t);
+        make_a_move(shell.game.as_mut().unwrap());
 
         shell.go(Page::Dashboard, &t);
         assert_eq!(
@@ -208,22 +242,19 @@ mod tests {
         );
 
         // Coming back starts from scratch.
-        shell.go(Page::Game, &t);
+        shell.play_computer(Side::Circle, &t);
         let game = shell.game.as_ref().unwrap();
-        assert_eq!(game.session.phase(), GamePhase::Setup);
-        assert_eq!(
-            game.session.view().setup_step,
-            1,
-            "back at the first placement"
-        );
-        assert_eq!(game.interaction, Interaction::Setup(None));
+        assert_eq!(game.session.phase(), GamePhase::Playing);
+        assert_eq!(game.session.view().turn_number, 1);
+        assert!(!game.session.can_undo() && !game.in_progress());
+        assert_eq!(game.interaction, Interaction::Idle);
     }
 
     #[test]
     fn nav_07_a_finished_game_leaves_without_asking() {
         let t = theme();
         let mut shell = Shell::launch(OpeningBook::load(None).0);
-        shell.go(Page::Game, &t);
+        shell.play_computer(Side::Circle, &t);
         let game = shell.game.as_mut().unwrap();
         game.run_terminal_line(":scenario fire_basic");
         game.dispatch(Command::Ability(crate::game::Ability::Fire));

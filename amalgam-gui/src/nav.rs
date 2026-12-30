@@ -10,9 +10,6 @@ pub enum Page {
     /// The live match (SCR-06): a human against the computer, reached from
     /// the Dashboard's Vs Computer card. Hotseat is not here: it is a
     /// Sandbox mode inside the Workshop. Labelled "Play" in navigation.
-    ///
-    /// Nothing navigates here until the bot driver exists (AGENTS.md, "A
-    /// front end drives a bot"): the Dashboard's card is disabled until then.
     Game,
     Classroom,
     Workshop,

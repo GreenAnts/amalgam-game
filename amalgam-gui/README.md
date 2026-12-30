@@ -13,7 +13,7 @@ follow the v19 mockup where the two differ (DEC-168). Neither file is in this re
 | --- | --- |
 | `build.rs`, `verify_board_geometry.py`, `assets/` | Board geometry is generated from `Board.svg` at build time and cross-checked against the engine's board constants. |
 | `src/board/` | The protected renderer: `transform` (the one source-space to screen mapping, rotation-ready), `assets` (textures), `paint` (sprites and semantic overlays). Knows nothing about game rules. |
-| `src/game/` | `session` (engine client, per-state-change caches, turn-boundary undo/redo), `interaction` (pure state machine: what a click means), `areas` (Wave and Sap: one area per engine option, and the oriented box drawn and clicked for it), `plans` (auto setup from an opening), `anim` (presentation timeline), `stats` (placeholder panel data), `GamePage` (applies `Command`s). No egui painting. |
+| `src/game/` | `session` (engine client, per-state-change caches, turn-boundary undo/redo), `interaction` (pure state machine: what a click means), `areas` (Wave and Sap: one area per engine option, and the oriented box drawn and clicked for it), `plans` (auto setup from an opening), `anim` (presentation timeline), `computer` (the computer opponent's search, on a worker thread), `stats` (placeholder panel data), `GamePage` (applies `Command`s). No egui painting. |
 | `src/nav.rs`, `src/shell.rs` | Navigation. `Navigator` is pure: current `Page`, where Back goes, and the Workshop's selected `Workbench` (all six are always on the ribbon). `Shell` adds the optional live game (on the Game page, or inside the Workshop while its Sandbox runs hotseat) and the leave-confirmation, and is the only place a game is created or dropped. Tests cite NAV rows. |
 | `src/ui/` | Painting only: `layout` (pure geometry), `stage` (board plus attached overlays), `chrome` (rails and top bar), `right_rail`, `notation` (the colour-coded log, with a contract test over real engine notation), `widgets`. Reports `Command`s / `ShellAction`s; never mutates game state. |
 | `src/ui/chrome.rs` | Chrome shared across pages: board pages get a narrow icon strip whose Settings and Shortcuts buttons open a collapsible panel; hub pages get a top bar. |
@@ -32,6 +32,9 @@ follow the v19 mockup where the two differ (DEC-168). Neither file is in this re
   (`LiveSession::refresh`). `preview_action` runs only when the hovered *option* changes.
 - **Commands, not callbacks.** Buttons, hotkeys and board clicks all produce a
   `game::Command`; `GamePage::dispatch` is the only place it is applied.
+- **The computer is a player, not a second rules path.** The CLI's bot driver chooses, on a
+  worker thread, from a copy of the position; an answer about any other position is dropped;
+  and each action it picks goes through `LiveSession` like a person's.
 - **No literal colours, sizes or timings in widgets.** They come from `Theme` (palette, `Roles`,
   `Metrics`, `Motion`, `FontRole`).
 - **Unavailable is muted, not hidden** (DEC-169). Local and online share one layout.
@@ -73,5 +76,6 @@ through `GamePage` using the CLI's built-in scenarios.
   in use is refused, and bindings are saved to `keys.conf`.
 - **Wave and Sap** are aimed as areas, so nothing is blocked on the client any more. **Resign**
   is deliberately not offered: Leave Game abandons a game, and a `WinMethod::Resignation`
-  result from elsewhere is still labelled. **Vs Computer** stays disabled until the bot driver
-  exists (AGENTS.md); nothing navigates to the live match page until then.
+  result from elsewhere is still labelled. **Vs Computer** on the Dashboard starts from the
+  standard opening, with the person on either side, at the one strength set in
+  `game/computer.rs`; levels and other start layouts are the owner's decision (AGENTS.md).
