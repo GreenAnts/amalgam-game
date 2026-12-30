@@ -5,12 +5,11 @@ use amalgam_scenarios::{
     write_to_path, SavedGame, ScenarioDocument,
 };
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 pub mod driver;
 
 const MAX_INPUT_HISTORY: usize = 500;
-/// The depth, in completed turns, that `:bot` searches unless told otherwise.
-const DEFAULT_BOT_DEPTH: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CliEffect {
@@ -239,7 +238,7 @@ impl CliSession {
             ":scenario list|NAME   load a built-in or JSON scenario",
             ":place GEM X Y        place a setup gem",
             ":end                  end the current turn",
-            ":bot [DEPTH]          let the bot finish this turn (depth in turns, default 2)",
+            ":bot [DEPTH | TIME]   let the bot finish this turn (turns deep, default 2; or e.g. 5s)",
             ":reset                reset the client position",
             ":save PATH            save the current position as JSON",
             ":savegame PATH        save initial position + history",
@@ -501,14 +500,15 @@ impl CliSession {
 
     /// Have the bot play what is left of the current turn (see [`driver`]).
     fn bot(&self, args: Vec<&str>, engine: &mut dyn EngineClient) -> CliResponse {
-        let depth = match args.as_slice() {
-            [] => driver::Depth::new(DEFAULT_BOT_DEPTH),
-            [text] => text.parse().ok().and_then(driver::Depth::new),
+        let limit = match args.as_slice() {
+            [] => driver::Depth::new(driver::DEFAULT_DEPTH)
+                .map(|depth| (depth, driver::Budget::default())),
+            [text] => bot_limit(text),
             _ => None,
         };
-        let Some(depth) = depth else {
+        let Some((depth, budget)) = limit else {
             return CliResponse::default().message(
-                "Usage: :bot [DEPTH], where DEPTH is a whole number of turns, 1 or more.",
+                "Usage: :bot [DEPTH | TIME], e.g. :bot 4 (turns deep) or :bot 5s (seconds per action).",
             );
         };
 
@@ -522,7 +522,8 @@ impl CliSession {
             GamePhase::Playing => {}
         }
 
-        let played = match driver::play_turn(engine, depth) {
+        let started = Instant::now();
+        let played = match driver::play_turn_within(engine, depth, budget) {
             Ok(played) => played,
             Err(error) => {
                 return CliResponse::default()
@@ -538,7 +539,7 @@ impl CliSession {
         // Ending the turn adds nothing to the history, so the last record
         // would then be only what was already there.
         let record = match played.as_slice() {
-            [Action::EndTurn] => None,
+            [only] if only.action == Action::EndTurn => None,
             _ => engine.history().pop(),
         };
         let mut response = CliResponse::default()
@@ -546,6 +547,7 @@ impl CliSession {
                 Some(record) => format!("✓ Bot played. {record}"),
                 None => "✓ Bot ended the turn.".to_owned(),
             })
+            .message(search_summary(&played, started.elapsed()))
             .with_effect(CliEffect::ClearInteraction);
         if engine.view().phase == GamePhase::GameOver {
             response.messages.push("Game over.".to_owned());
@@ -777,6 +779,39 @@ fn plural(count: usize) -> &'static str {
     } else {
         "s"
     }
+}
+
+/// What `:bot`'s argument asks for: `4` is a depth in turns, and `5s` is a time
+/// for each action, searched as deep as it allows.
+fn bot_limit(text: &str) -> Option<(driver::Depth, driver::Budget)> {
+    let mut budget = driver::Budget::default();
+    let depth = match text.strip_suffix('s') {
+        Some(seconds) => {
+            // Refuses negative and unrepresentable numbers.
+            let time = Duration::try_from_secs_f64(seconds.parse().ok()?).ok()?;
+            if time.is_zero() {
+                return None;
+            }
+            budget.time = Some(time);
+            driver::Depth::OPEN_ENDED
+        }
+        None => driver::Depth::new(text.parse().ok()?)?,
+    };
+    Some((depth, budget))
+}
+
+/// The line under a bot's move: the depth and score of the search that chose its
+/// first action, and the positions and time the turn took.
+fn search_summary(played: &[driver::Played], elapsed: Duration) -> String {
+    let first = played[0].search.deepest();
+    let turns = first.depth.get();
+    let positions: u64 = played.iter().map(|one| one.search.stats.nodes).sum();
+    format!(
+        "  Searched {turns} turn{} deep ({}): {positions} positions in {:.1} s.",
+        plural(turns as usize),
+        first.result.score,
+        elapsed.as_secs_f64(),
+    )
 }
 
 #[cfg(test)]
@@ -1078,10 +1113,51 @@ mod tests {
     }
 
     #[test]
-    fn bot_wants_a_depth_of_at_least_one_turn() {
+    fn bot_takes_a_time_instead_of_a_depth() {
+        let (mut session, mut engine) = loaded("standard");
+        let side = engine.view().current_side;
+        let response = session.execute(":bot 0.2s", &mut engine);
+        assert!(says(&response, "Bot played"), "{response:?}");
+        assert!(says(&response, "Searched "), "{response:?}");
+        assert_eq!(engine.view().current_side, side.opposite());
+    }
+
+    #[test]
+    fn bot_says_how_far_it_looked() {
+        let (mut session, mut engine) = loaded("standard");
+        let response = session.execute(":bot 1", &mut engine);
+        assert!(says(&response, "Searched 1 turn deep ("), "{response:?}");
+    }
+
+    #[test]
+    fn bot_does_not_wait_out_the_time_once_the_win_is_certain() {
+        let (mut session, mut engine) = loaded("tactic_fire_win");
+        let response = session.execute(":bot 60s", &mut engine);
+        assert!(says(&response, "Game over."), "{response:?}");
+        // Had it kept looking, the depth would be greater.
+        assert!(
+            says(&response, "Searched 1 turn deep (win in "),
+            "{response:?}"
+        );
+    }
+
+    #[test]
+    fn bot_refuses_a_limit_it_cannot_use() {
         let (mut session, mut engine) = loaded("standard");
         let before = engine.snapshot();
-        for command in [":bot 0", ":bot -1", ":bot two", ":bot 2 3"] {
+        for command in [
+            ":bot 0",
+            ":bot -1",
+            ":bot two",
+            ":bot 2 3",
+            ":bot s",
+            ":bot 0s",
+            ":bot -1s",
+            ":bot nans",
+            ":bot infs",
+            ":bot 1e30s",
+            ":bot 500ms",
+        ] {
             let response = session.execute(command, &mut engine);
             assert!(says(&response, "Usage: :bot"), "{command}: {response:?}");
             assert_eq!(engine.snapshot(), before, "{command}");

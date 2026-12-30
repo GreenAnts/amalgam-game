@@ -10,9 +10,10 @@
 //!   square of the turns left each time it cuts off anywhere in the tree.
 //!
 //! A node's order is its killers, then its other actions by history score, and
-//! the engine's order among equals. What is learned is dropped with the search,
-//! so a search stays a function of the position, the evaluator and the
-//! configuration.
+//! the engine's order among equals. A node may also be given one action to try
+//! before all of these (iterative deepening does that at the root). What is
+//! learned is kept from one walk of an iterative search to the next and dropped
+//! when the call returns, so a search stays a function of its inputs.
 
 use std::collections::HashMap;
 use std::mem::{discriminant, Discriminant};
@@ -75,6 +76,9 @@ impl Memory {
 pub(crate) struct Picker {
     /// False to hand the actions out in the list's order.
     ranked: bool,
+    /// An index to hand out before all others, and whether it still has to be.
+    first: Option<usize>,
+    first_pending: bool,
     /// The killers this node offers, as indices into its list.
     killers: [Option<usize>; 2],
     /// Killer slots looked at so far; unranked, the next index to hand out.
@@ -86,10 +90,18 @@ pub(crate) struct Picker {
 }
 
 impl Picker {
-    /// Start on a node's `actions`. With `None` they come in the engine's order;
-    /// otherwise ordered by what `Memory` knows about the given ply.
-    pub(crate) fn start(&mut self, actions: &[Action], ranking: Option<(&Memory, usize)>) {
+    /// Start on a node's `actions`: `first`, if given (an index into them), then
+    /// the others. With no `ranking` they come in the engine's order; otherwise
+    /// ordered by what `Memory` knows about the given ply.
+    pub(crate) fn start(
+        &mut self,
+        actions: &[Action],
+        ranking: Option<(&Memory, usize)>,
+        first: Option<usize>,
+    ) {
         self.ranked = ranking.is_some();
+        self.first = first;
+        self.first_pending = first.is_some();
         self.killers = [None; 2];
         self.cursor = 0;
         self.scored = false;
@@ -101,14 +113,22 @@ impl Picker {
         for (slot, killer) in self.killers.iter_mut().zip(killers) {
             *slot = killer
                 .as_ref()
-                .and_then(|killer| actions.iter().position(|action| action == killer));
+                .and_then(|killer| actions.iter().position(|action| action == killer))
+                .filter(|&index| Some(index) != first);
         }
     }
 
     /// The index of the next action to try, or `None` when every one has been.
     /// `actions` must be the list `start` was given.
     pub(crate) fn next(&mut self, actions: &[Action], memory: &Memory) -> Option<usize> {
+        if self.first_pending {
+            self.first_pending = false;
+            return self.first;
+        }
         if !self.ranked {
+            if self.first == Some(self.cursor) {
+                self.cursor += 1;
+            }
             let index = self.cursor;
             self.cursor += 1;
             return (index < actions.len()).then_some(index);
@@ -122,12 +142,12 @@ impl Picker {
         }
         if !self.scored {
             self.scored = true;
-            let killers = self.killers;
+            let (killers, first) = (self.killers, self.first);
             self.rest.extend(
                 actions
                     .iter()
                     .enumerate()
-                    .filter(|&(index, _)| !killers.contains(&Some(index)))
+                    .filter(|&(index, _)| Some(index) != first && !killers.contains(&Some(index)))
                     .map(|(index, action)| (memory.history_score(action), index)),
             );
         }
@@ -155,10 +175,18 @@ mod tests {
     }
 
     fn handed_out(actions: &[Action], ranking: Option<(&Memory, usize)>) -> Vec<usize> {
+        handed_out_after(actions, ranking, None)
+    }
+
+    fn handed_out_after(
+        actions: &[Action],
+        ranking: Option<(&Memory, usize)>,
+        first: Option<usize>,
+    ) -> Vec<usize> {
         let nothing = Memory::default();
         let memory = ranking.map_or(&nothing, |(memory, _)| memory);
         let mut picker = Picker::default();
-        picker.start(actions, ranking);
+        picker.start(actions, ranking, first);
         std::iter::from_fn(|| picker.next(actions, memory)).collect()
     }
 
@@ -203,6 +231,25 @@ mod tests {
     }
 
     #[test]
+    fn a_first_action_comes_before_everything_and_only_once() {
+        let actions: Vec<Action> = (0..4).map(step).collect();
+        for first in 0..4 {
+            let mut expected = vec![first];
+            expected.extend((0..4).filter(|&index| index != first));
+            assert_eq!(handed_out_after(&actions, None, Some(first)), expected);
+        }
+        // Also when it is a killer, or has the best history.
+        let mut memory = Memory::default();
+        memory.note_cutoff(1, &step(1), 1);
+        memory.note_cutoff(1, &step(3), 2);
+        let ranked = |ply, first| handed_out_after(&actions, Some((&memory, ply)), Some(first));
+        assert_eq!(ranked(1, 3), [3, 1, 0, 2]);
+        assert_eq!(ranked(1, 1), [1, 3, 0, 2]);
+        assert_eq!(ranked(1, 2), [2, 3, 1, 0]);
+        assert_eq!(ranked(2, 3), [3, 1, 0, 2]);
+    }
+
+    #[test]
     fn every_action_is_handed_out_exactly_once() {
         let actions: Vec<Action> = (0..40)
             .map(step)
@@ -214,9 +261,11 @@ mod tests {
             memory.note_cutoff(at % 3, &actions[at], 1 + (at as u32 % 2));
         }
         for ply in 0..4 {
-            let mut order = handed_out(&actions, Some((&memory, ply)));
-            order.sort_unstable();
-            assert_eq!(order, (0..actions.len()).collect::<Vec<_>>(), "ply {ply}");
+            for first in [None, Some(0), Some(17), Some(actions.len() - 1)] {
+                let mut order = handed_out_after(&actions, Some((&memory, ply)), first);
+                order.sort_unstable();
+                assert_eq!(order, (0..actions.len()).collect::<Vec<_>>(), "ply {ply}");
+            }
         }
     }
 }

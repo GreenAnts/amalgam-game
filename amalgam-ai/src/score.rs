@@ -133,6 +133,12 @@ impl Score {
     /// See [`Score::NEG_INFINITY`].
     pub(crate) const INFINITY: Score = Score(i32::MAX);
 
+    /// The bound just under this score, for a window that has to let an equal
+    /// value through as exact. Like the open bounds, it is only ever a bound.
+    pub(crate) fn just_below(self) -> Score {
+        Score(self.0.saturating_sub(1))
+    }
+
     /// The root's side wins, `distance` atomic actions from the root.
     ///
     /// Panics if `distance` is `0` (the root is never a finished game: a

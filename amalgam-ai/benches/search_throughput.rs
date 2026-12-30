@@ -15,6 +15,10 @@
 //! four alone. A change to ordering shows in nodes and cutoffs before it shows
 //! in any time, and must leave score and action alone.
 //!
+//! The `deepening` row reaches the deepest of those depths one depth at a time,
+//! as a bot does, and counts the positions of every walk. `--baseline` needs a
+//! saved figure for every row: `--baseline-lenient` passes over a new one.
+//!
 //! Then criterion times each search, with throughput in *nodes per second*
 //! (`Melem/s` is millions of nodes). A time means something only beside another
 //! from the same machine and sitting. The rate differs a lot between positions,
@@ -33,7 +37,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
-use amalgam_ai::{search, BasicEvaluator, Depth, SearchConfig};
+use amalgam_ai::{search, search_iterative, BasicEvaluator, Budget, Depth, SearchConfig};
 use amalgam_engine::{
     format_history_since, turn, Action, Board, Coord, GameState, Rules, SearchPosition, TurnStage,
 };
@@ -243,6 +247,26 @@ fn search_fixed_positions(c: &mut Criterion) {
                 b.iter(|| search(black_box(&mut root), &evaluator, config))
             });
         }
+
+        let depth = DEPTHS[DEPTHS.len() - 1];
+        let config = SearchConfig::new(Depth::new(depth).expect("a non-zero depth"));
+        let mut deepen =
+            || search_iterative(black_box(&mut root), &evaluator, config, Budget::default());
+        let (found, allocations) = counting_allocations(&mut deepen);
+        let found = found.expect("a searchable position");
+        let walks: Vec<u64> = found
+            .iterations
+            .iter()
+            .map(|walk| walk.result.stats.nodes)
+            .collect();
+        println!(
+            "  deepening to {depth}: nodes {} over walks of {walks:?}, \
+             {:.2} allocations per node",
+            found.stats.nodes,
+            allocations as f64 / found.stats.nodes as f64,
+        );
+        group.throughput(Throughput::Elements(found.stats.nodes));
+        group.bench_function(format!("deepening_{depth}"), |b| b.iter(&mut deepen));
         group.finish();
     }
 }

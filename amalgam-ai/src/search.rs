@@ -1,10 +1,11 @@
 //! Fixed-root-perspective alpha-beta over a [`SearchPosition`].
 //!
-//! The Gate 3 baseline (plan Section 25, Stage B) with the first of Gate 4's
-//! speed-ups: below the root it tries likely cutoffs first ([`MoveOrder`]).
-//! It has no transposition table, no iterative deepening and no time or node
-//! budget yet. Each addition is held to the baseline, which is still here
-//! ([`MoveOrder::Canonical`]), and to the independent reference.
+//! The Gate 3 baseline (plan Section 25, Stage B) with Gate 4's move ordering:
+//! below the root it tries likely cutoffs first ([`MoveOrder`]). [`search`]
+//! walks the tree once, to a fixed depth; [`crate::iterative`] walks it depth by
+//! depth, under a budget. There is no transposition table yet. Each addition is
+//! held to the baseline, which is still here ([`MoveOrder::Canonical`]), and to
+//! the independent reference.
 //!
 //! # The tree
 //!
@@ -62,12 +63,15 @@
 //! # Choosing the action
 //!
 //! Ties are broken by the engine's canonical action order: the chosen action
-//! is the **first** one, in that order, whose value is the best. That is a
-//! consequence of one comparison -- a child replaces the best so far only if it
-//! is *strictly* better -- and of trying the root's actions in that order. It
-//! makes the choice a function of the position alone, and it is exactly what
-//! the reference oracle computes, so the two are compared on the action, not
-//! only the value.
+//! is the **first** one, in that order, whose value is the best. That makes the
+//! choice a function of the position alone, and it is exactly what the
+//! reference oracle computes, so the two are compared on the action, not only
+//! the value. At the root an action replaces the best so far if it is strictly
+//! better, or if it is as good and listed earlier. The second case needs the
+//! root to be tried out of order, which happens for one action: an iterative
+//! search tries the previous walk's choice first. An action listed before the
+//! best so far is therefore searched with a window one wider, so that an equal
+//! value comes back exact instead of as a bound that only looks equal.
 //!
 //! # Move ordering
 //!
@@ -75,11 +79,8 @@
 //! alpha-beta leaves out and nothing else, because a node's value does not
 //! depend on it and a root action's value is exact whenever it beats the best so
 //! far. So [`MoveOrder`] changes the node counts and never the score or the
-//! action. **The root itself is never reordered**, which is what keeps the rule
-//! above. Something that does reorder it (the previous iteration's best first,
-//! with iterative deepening) can keep the rule too, by searching an action
-//! listed before the current best with a window one wider, so that a tie is
-//! seen as one.
+//! action. It does not reorder the root: only the previous walk's choice is ever
+//! moved to the front there, as above.
 //!
 //! # A position with no legal action
 //!
@@ -96,10 +97,12 @@
 //! Every applied action is undone on every path, including alpha-beta cutoffs,
 //! because there is no way to apply one without undoing it: `scoped_apply` is
 //! the only place that applies an action, and it hands the position back before
-//! returning whatever the closure computed. [`search`] then checks, on every
-//! call and in every build, that the position's depth and key are what they
-//! were; a position quietly left wrong would corrupt everything searched after
-//! it, so a loud failure is the safe one.
+//! returning whatever the closure computed. A walk that runs out of budget
+//! leaves the same way: no action is applied once the budget is gone, and each
+//! level hands the position back before it passes the news up. After every walk
+//! the search checks, in every build, that the position's depth and key are
+//! what they were; a position quietly left wrong would corrupt everything
+//! searched after it, so a loud failure is the safe one.
 //!
 //! The same discipline is what keeps the fast apply sound. Each node lists its
 //! actions into an `ActionList`, which the position stamps with the state it
@@ -118,6 +121,7 @@
 
 use std::fmt;
 use std::num::NonZeroU32;
+use std::time::Instant;
 
 use amalgam_engine::{Action, ActionList, Phase, SearchPosition, Side, TurnStage, WinMethod};
 
@@ -136,6 +140,22 @@ use crate::score::Score;
 pub struct Depth(NonZeroU32);
 
 impl Depth {
+    /// The depth for a search that its [`Budget`](crate::Budget) is meant to
+    /// end: further than a budget lets a real position go, and still a bound on
+    /// the recursion in one where the moves are nearly all forced.
+    pub const OPEN_ENDED: Depth = match NonZeroU32::new(64) {
+        Some(turns) => Depth(turns),
+        None => panic!("64 is not zero"),
+    };
+
+    /// A single completed turn.
+    pub(crate) const ONE: Depth = Depth(NonZeroU32::MIN);
+
+    /// One turn deeper.
+    pub(crate) fn deeper(self) -> Depth {
+        Depth(self.0.saturating_add(1))
+    }
+
     /// `turns` completed turns, or `None` for zero.
     pub fn new(turns: u32) -> Option<Depth> {
         NonZeroU32::new(turns).map(Depth)
@@ -214,7 +234,7 @@ pub struct SearchStats {
     /// Positions visited, the root included.
     pub nodes: u64,
     /// Atomic actions applied: every visited position but the root was reached
-    /// by exactly one, so this is always `nodes - 1`.
+    /// by exactly one, so for one walk of the tree this is `nodes - 1`.
     pub atomic_actions: u64,
     /// Applied actions that changed the side to move: the turn boundaries
     /// crossed, which is what [`Depth`] counts along any one line.
@@ -232,6 +252,29 @@ pub struct SearchStats {
     /// (the tree it walks is the unpruned one with subtrees left out, and a cutoff
     /// at the last action a node tried leaves nothing out, so it is not counted).
     pub cutoffs: u64,
+}
+
+impl SearchStats {
+    /// Count another walk's work in with this.
+    pub(crate) fn add(&mut self, other: &SearchStats) {
+        // Taken apart so that a new counter cannot be left out.
+        let SearchStats {
+            nodes,
+            atomic_actions,
+            completed_turns,
+            terminal_nodes,
+            horizon_leaves,
+            no_action_nodes,
+            cutoffs,
+        } = *other;
+        self.nodes += nodes;
+        self.atomic_actions += atomic_actions;
+        self.completed_turns += completed_turns;
+        self.terminal_nodes += terminal_nodes;
+        self.horizon_leaves += horizon_leaves;
+        self.no_action_nodes += no_action_nodes;
+        self.cutoffs += cutoffs;
+    }
 }
 
 /// The outcome of a search.
@@ -287,47 +330,10 @@ pub fn search<E: Evaluator + ?Sized>(
     evaluator: &E,
     config: SearchConfig,
 ) -> Result<SearchResult, SearchError> {
-    if position.phase() != Phase::Playing {
-        return Err(SearchError::NotPlaying(position.phase()));
-    }
-
-    let depth_before = position.depth();
-    let key_before = position.key();
-
-    let mut searcher = Searcher {
-        evaluator,
-        root_side: position.side_to_move(),
-        root_depth: depth_before,
-        pruning: config.pruning,
-        order: config.order,
-        stats: SearchStats::default(),
-        plies: Vec::new(),
-        memory: Memory::default(),
-        best_root_action: None,
-    };
-    let score = searcher.visit(
-        position,
-        config.depth.get(),
-        Score::NEG_INFINITY,
-        Score::INFINITY,
-    );
-
-    // Always checked, in every build: see "Undo" in the module documentation.
-    assert!(
-        position.depth() == depth_before,
-        "the search left its root {} actions deep, from {depth_before}",
-        position.depth()
-    );
-    assert!(
-        position.key() == key_before,
-        "the search left its root position changed"
-    );
-
-    Ok(SearchResult {
-        best_action: searcher.best_root_action,
-        score,
-        stats: searcher.stats,
-    })
+    let mut searcher = Searcher::new(position, evaluator, config)?;
+    Ok(searcher
+        .walk(position, config.depth)
+        .expect("nothing limits this walk"))
 }
 
 /// Apply the action at `index` of `list`, run `inside` on the resulting
@@ -367,9 +373,20 @@ struct Ply {
     picker: Picker,
 }
 
+/// A walk reads the clock at one position in this many.
+const CLOCK_INTERVAL: u64 = 64;
+
+/// Which budget a walk ran out of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Exhausted {
+    Nodes,
+    Time,
+}
+
 /// One search's state: the root it is measuring from, what it has counted and
-/// learned, and the per-ply buffers it reuses.
-struct Searcher<'e, E: Evaluator + ?Sized> {
+/// learned, what it may still spend and the per-ply buffers it reuses.
+/// [`search`] walks the tree once with it; [`crate::iterative`] once per depth.
+pub(crate) struct Searcher<'e, E: Evaluator + ?Sized> {
     evaluator: &'e E,
     /// The side to move at the root: whose perspective every score is from.
     root_side: Side,
@@ -378,26 +395,129 @@ struct Searcher<'e, E: Evaluator + ?Sized> {
     root_depth: usize,
     pruning: Pruning,
     order: MoveOrder,
+    /// What the current walk has counted.
     stats: SearchStats,
     plies: Vec<Ply>,
     /// The cutoffs seen so far, which [`MoveOrder::KillersAndHistory`] orders by.
     memory: Memory,
-    /// The first action, in canonical order, to reach the best root value.
-    best_root_action: Option<Action>,
+    /// Positions that may still be visited, by this walk and any after it.
+    nodes_left: u64,
+    /// When to give up.
+    deadline: Option<Instant>,
+    /// The index, in the root's list, of the action the last completed walk
+    /// chose: the next one tries it first.
+    root_first: Option<usize>,
+    /// The index of the first action, in canonical order, to reach the best
+    /// root value of the current walk so far.
+    root_best: Option<usize>,
 }
 
-impl<E: Evaluator + ?Sized> Searcher<'_, E> {
+impl<'e, E: Evaluator + ?Sized> Searcher<'e, E> {
+    /// A search of `position`, with nothing learned and nothing limiting it.
+    pub(crate) fn new(
+        position: &SearchPosition<'_>,
+        evaluator: &'e E,
+        config: SearchConfig,
+    ) -> Result<Self, SearchError> {
+        if position.phase() != Phase::Playing {
+            return Err(SearchError::NotPlaying(position.phase()));
+        }
+        Ok(Searcher {
+            evaluator,
+            root_side: position.side_to_move(),
+            root_depth: position.depth(),
+            pruning: config.pruning,
+            order: config.order,
+            stats: SearchStats::default(),
+            plies: Vec::new(),
+            memory: Memory::default(),
+            nodes_left: u64::MAX,
+            deadline: None,
+            root_first: None,
+            root_best: None,
+        })
+    }
+
+    /// Bound the walks to come: at most `nodes` more positions, and none after
+    /// `deadline`.
+    pub(crate) fn limit(&mut self, nodes: Option<u64>, deadline: Option<Instant>) {
+        self.nodes_left = nodes.unwrap_or(u64::MAX);
+        self.deadline = deadline;
+    }
+
+    /// Walk the tree `depth` completed turns deep. The position, which must be
+    /// the one this search was made for, comes back as it went in whether the
+    /// walk finishes or runs out of budget. In the second case there is no
+    /// answer, only what had been counted.
+    pub(crate) fn walk(
+        &mut self,
+        position: &mut SearchPosition<'_>,
+        depth: Depth,
+    ) -> Result<SearchResult, (Exhausted, SearchStats)> {
+        let key_before = position.key();
+        self.stats = SearchStats::default();
+        self.root_best = None;
+
+        let outcome = self
+            .spend()
+            .and_then(|()| self.visit(position, depth.get(), Score::NEG_INFINITY, Score::INFINITY));
+
+        // Always checked, in every build: see "Undo" in the module documentation.
+        assert!(
+            position.depth() == self.root_depth,
+            "the search left its root {} actions deep, from {}",
+            position.depth(),
+            self.root_depth
+        );
+        assert!(
+            position.key() == key_before,
+            "the search left its root position changed"
+        );
+
+        let score = outcome.map_err(|exhausted| (exhausted, self.stats))?;
+        self.root_first = self.root_best;
+        Ok(SearchResult {
+            // The root's list is still the one the index is into.
+            best_action: self
+                .root_best
+                .map(|index| self.plies[0].actions[index].clone()),
+            score,
+            stats: self.stats,
+        })
+    }
+
+    /// Take one position out of the budget, before going there. The root is paid
+    /// for by `walk` and every other position by the node above it, before the
+    /// action is applied, so a walk that stops has applied nothing it did not
+    /// visit.
+    fn spend(&mut self) -> Result<(), Exhausted> {
+        if self.nodes_left == 0 {
+            return Err(Exhausted::Nodes);
+        }
+        // Reading the clock costs more than counting: not at every position.
+        if self.stats.nodes % CLOCK_INTERVAL == 0
+            && self
+                .deadline
+                .is_some_and(|deadline| Instant::now() >= deadline)
+        {
+            return Err(Exhausted::Time);
+        }
+        self.nodes_left -= 1;
+        Ok(())
+    }
+
     /// The value of `position`, from the root side's perspective, with `remaining`
     /// completed turns left to search. `alpha` and `beta` are the usual window,
     /// in that same fixed perspective: the best the maximizing side can already
-    /// guarantee, and the best the minimizing side can.
+    /// guarantee, and the best the minimizing side can. An error means the
+    /// budget ran out somewhere below, and there is no value.
     fn visit(
         &mut self,
         position: &mut SearchPosition<'_>,
         remaining: u32,
         mut alpha: Score,
         mut beta: Score,
-    ) -> Score {
+    ) -> Result<Score, Exhausted> {
         self.stats.nodes += 1;
 
         // A finished game comes first, before anything about depth: winning does
@@ -405,7 +525,7 @@ impl<E: Evaluator + ?Sized> Searcher<'_, E> {
         // boundary and must not be mistaken for the horizon or searched on.
         if position.phase() == Phase::GameOver {
             self.stats.terminal_nodes += 1;
-            return self.terminal_score(position);
+            return Ok(self.terminal_score(position));
         }
 
         // The horizon. `remaining` reaches zero only when an applied action ended
@@ -418,7 +538,7 @@ impl<E: Evaluator + ?Sized> Searcher<'_, E> {
                 "a horizon leaf must be at a turn boundary"
             );
             self.stats.horizon_leaves += 1;
-            return self.static_score(position);
+            return Ok(self.static_score(position));
         }
 
         let ply = position.depth() - self.root_depth;
@@ -443,7 +563,7 @@ impl<E: Evaluator + ?Sized> Searcher<'_, E> {
                 "only the first stage of a turn can offer no action at all"
             );
             self.stats.no_action_nodes += 1;
-            self.static_score(position)
+            Ok(self.static_score(position))
         } else {
             let mover = position.side_to_move();
             let maximizing = mover == self.root_side;
@@ -453,35 +573,51 @@ impl<E: Evaluator + ?Sized> Searcher<'_, E> {
                 Score::INFINITY
             };
 
-            // The root is tried in the engine's order, which is what makes the
-            // first best action the chosen one.
+            // The root is not ranked. It is tried in the engine's order, after
+            // the previous walk's choice if there was a walk before.
             let ranked = self.order == MoveOrder::KillersAndHistory && ply > 0;
-            picker.start(&actions, ranked.then_some((&self.memory, ply)));
+            let first = if ply == 0 { self.root_first } else { None };
+            picker.start(&actions, ranked.then_some((&self.memory, ply)), first);
             let mut tried = 0;
+            let mut ran_out = None;
             while let Some(index) = picker.next(&actions, &self.memory) {
+                // At the root, an action listed before the best so far takes its
+                // place by equalling it (see "Choosing the action").
+                let earlier = ply == 0 && self.root_best.is_some_and(|best| index < best);
+                let floor = if earlier { alpha.just_below() } else { alpha };
                 tried += 1;
-                let value = scoped_apply(position, &actions, index, |child| {
-                    self.stats.atomic_actions += 1;
-                    // Asked of the position that resulted, never inferred from the
-                    // kind of action: an automatic end of turn counts as much as
-                    // `EndTurn`, and a winning action (which leaves the side
-                    // alone) is handled by the finished-game check above.
-                    let child_remaining = if child.side_to_move() == mover {
-                        remaining
-                    } else {
-                        self.stats.completed_turns += 1;
-                        remaining - 1
-                    };
-                    self.visit(child, child_remaining, alpha, beta)
+                let value = self.spend().and_then(|()| {
+                    scoped_apply(position, &actions, index, |child| {
+                        self.stats.atomic_actions += 1;
+                        // Asked of the position that resulted, never inferred from
+                        // the kind of action: an automatic end of turn counts as
+                        // much as `EndTurn`, and a winning action (which leaves
+                        // the side alone) is handled by the finished-game check
+                        // above.
+                        let child_remaining = if child.side_to_move() == mover {
+                            remaining
+                        } else {
+                            self.stats.completed_turns += 1;
+                            remaining - 1
+                        };
+                        self.visit(child, child_remaining, floor, beta)
+                    })
                 });
+                let value = match value {
+                    Ok(value) => value,
+                    Err(exhausted) => {
+                        ran_out = Some(exhausted);
+                        break;
+                    }
+                };
 
                 if maximizing {
-                    // Strictly better, so among equals the first in canonical
-                    // order stays the choice.
-                    if value > best {
+                    // Strictly better, or as good and listed earlier: among
+                    // equals the first in canonical order is the choice.
+                    if value > best || (earlier && value == best) {
                         best = value;
                         if ply == 0 {
-                            self.best_root_action = Some(actions[index].clone());
+                            self.root_best = Some(index);
                         }
                     }
                     if best > alpha {
@@ -509,7 +645,7 @@ impl<E: Evaluator + ?Sized> Searcher<'_, E> {
                     break;
                 }
             }
-            best
+            ran_out.map_or(Ok(best), Err)
         };
 
         self.plies[ply] = Ply { actions, picker };

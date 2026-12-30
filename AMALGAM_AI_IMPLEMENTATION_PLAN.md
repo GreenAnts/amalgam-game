@@ -1001,6 +1001,8 @@ transposition table
 
 Iterative deepening earns its place as the way to budget time and to try the previous iteration's principal variation first, more than as a speed-up in itself. On a prototype of the ordered search, trying the previous depth's best root action first made the depth-4 search itself visit about a quarter fewer nodes (not counting the depth-3 pass that found it); Stage C says how to keep the root tie-break when doing so. Before the table, settle `Rules::id` uniqueness and verify key coverage of every rules-dependent search value. A terminal score carries its distance from the root of one search, so an entry must store it relative to its node and rebase it when read out (`AGENTS.md`, "amalgam-ai"); stored as it was found, a mate would come back at the wrong distance from a different root. Scores are also in the root's perspective, so a table must be cleared for each search or keyed by the root side. While an independent reference exists, use a table hit only at exactly the depth it was stored for: reusing a deeper entry changes the value, and the reference could then no longer say whether the search is right. Expect little from the table at today's depths, and re-measure when depth or evaluation cost grows.
 
+**Status: iterative deepening, node and time budgets and per-depth diagnostics are built** (`amalgam-ai/src/iterative.rs`); the table is not. Trying the previous depth's best root action first saved a quarter to a third of the depth-4 walk's nodes on the benchmark's four start-of-turn positions, and all four walks together visit no more than one fixed depth-4 search there. Trying the rest of the previous principal variation first as well was measured and left out: at depths 4 and 5 it saved under 1% on five of the six benchmark positions and under 8% on the smallest, because the killer moves already hold that line. Nothing is taken from a depth the budget cuts short; whether that costs strength is a question for match results (Gate 5).
+
 Move ordering should keep growing from measured evidence: previous-iteration/PV moves, transposition-table moves, wins/forced defenses, tactical consequences and other features shown to improve cutoffs. Chain length alone is not a strong ordering signal.
 
 ## Stage E — Tactical strength (Gate 5 work, where appropriate)
@@ -1377,7 +1379,7 @@ Must have:
 - diagnostics;
 - benchmark suite.
 
-**Status: started. The benchmark suite (Section 27) and move ordering (Section 25, Stage C) are in, and the engine side is prepared.** The bot is connected to a client, so it can be tried (Section 33, Task 11). The stamped fast path (Section 22) and the dense lookups (Section 23) are in place, and Section 22 has what they measured. Section 25 sets the order of work: ordering (Stage C, done), then iterative deepening, budgets and the table (Stage D). One decision comes before any table: how `Rules::id` uniqueness is enforced.
+**Status: started. The benchmark suite (Section 27), move ordering (Section 25, Stage C), iterative deepening, budgets and diagnostics (Stage D) are in, and the engine side is prepared.** The bot is connected to a client, so it can be tried (Section 33, Task 11). The stamped fast path (Section 22) and the dense lookups (Section 23) are in place, and Section 22 has what they measured. Section 25 sets the order of work: ordering (Stage C, done), then iterative deepening and budgets (done) and the table (Stage D). One decision comes before any table: how `Rules::id` uniqueness is enforced.
 
 ## Gate 5 — Strength development
 
@@ -1403,7 +1405,7 @@ Only now consider:
 
 # 33. First implementation sequence
 
-The recommended first implementation sequence is below (Tasks 1–3 are done, which is Gate 1; Tasks 4 and 5 are done, which is Gate 2; Task 6 is resolved by a decision, below; Tasks 7–10 are done, which is Gate 3; Tasks 11–13 are done; Tasks 14 onward are not started):
+The recommended first implementation sequence is below (Tasks 1–3 are done, which is Gate 1; Tasks 4 and 5 are done, which is Gate 2; Task 6 is resolved by a decision, below; Tasks 7–10 are done, which is Gate 3; Tasks 11–14 are done; Tasks 15 onward are not started):
 
 ### Task 1
 Define the search-state contract.
@@ -1486,6 +1488,8 @@ Improve move ordering (Section 25, Stage C). Settle the root tie-break contract 
 
 ### Task 14
 Add iterative deepening and search budgets (Section 25, Stage D).
+
+**Done.** `amalgam-ai/src/iterative.rs`; `:bot` takes a depth or a time.
 
 ### Task 15
 Add transposition table.

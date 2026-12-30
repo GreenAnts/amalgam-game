@@ -4,16 +4,21 @@
 //!
 //! It has two halves so that a front end can search away from its own thread:
 //! [`choose`] only reads a position, and [`play_turn`] plays through a client.
-//! It never resigns: it can only apply an engine `Action`, and resignation is
-//! not one.
+//! Each has a `_within` form that also takes a [`Budget`], which is how a front
+//! end bounds the time a choice takes. It never resigns: it can only apply an
+//! engine `Action`, and resignation is not one.
 
 use std::fmt;
 
-use amalgam_ai::{search, BasicEvaluator, SearchConfig};
+use amalgam_ai::{search_iterative, BasicEvaluator, SearchConfig};
 use amalgam_client::{EngineClient, EngineError};
 use amalgam_engine::{Action, Board, GameState, Phase, Rules, SearchPosition, SearchPositionError};
 
-pub use amalgam_ai::Depth;
+pub use amalgam_ai::{Budget, Depth, IterativeResult, Stop};
+
+/// The depth, in completed turns, that a front end's bot searches unless told
+/// otherwise. A placeholder until there are named levels.
+pub const DEFAULT_DEPTH: u32 = 2;
 
 /// The action the bot would play for the side to move in `state`, looking
 /// `depth` completed turns ahead, or `None` if that side has no legal action.
@@ -22,16 +27,35 @@ pub use amalgam_ai::Depth;
 /// middle of a turn. One that is not being played -- in setup, or finished -- is
 /// an error.
 pub fn choose(state: &GameState, depth: Depth) -> Result<Option<Action>, SearchPositionError> {
+    let found = choose_within(state, depth, Budget::default())?;
+    Ok(found.deepest().result.best_action.clone())
+}
+
+/// [`choose`], deepening until `depth` or until `budget` runs out, whichever is
+/// first; the first turn ahead is searched whatever the budget. The deepest walk
+/// of the result holds the action and how far the bot looked to choose it.
+pub fn choose_within(
+    state: &GameState,
+    depth: Depth,
+    budget: Budget,
+) -> Result<IterativeResult, SearchPositionError> {
     let rules = Rules::standard();
     let board = Board::standard();
     let mut position = SearchPosition::new(state, &rules, &board)?;
-    let result = search(
+    Ok(search_iterative(
         &mut position,
         &BasicEvaluator::default(),
         SearchConfig::new(depth),
+        budget,
     )
-    .expect("a SearchPosition starts from a position that is being played");
-    Ok(result.best_action)
+    .expect("a SearchPosition starts from a position that is being played"))
+}
+
+/// One action the bot played, and the search that chose it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Played {
+    pub action: Action,
+    pub search: IterativeResult,
 }
 
 /// Why [`play_turn`] stopped before the turn was over.
@@ -63,14 +87,29 @@ impl std::error::Error for DriveError {}
 /// client, so it meets the checks a person's action does. On an error, the
 /// actions already applied stay applied.
 pub fn play_turn(engine: &mut dyn EngineClient, depth: Depth) -> Result<Vec<Action>, DriveError> {
+    let played = play_turn_within(engine, depth, Budget::default())?;
+    Ok(played.into_iter().map(|played| played.action).collect())
+}
+
+/// [`play_turn`], choosing each action with [`choose_within`]. The budget is for
+/// each action, not for the turn.
+pub fn play_turn_within(
+    engine: &mut dyn EngineClient,
+    depth: Depth,
+    budget: Budget,
+) -> Result<Vec<Played>, DriveError> {
     let mut state = engine.snapshot();
     let side = state.current_side();
     let mut played = Vec::new();
-    while let Some(action) = choose(&state, depth).map_err(DriveError::Position)? {
+    loop {
+        let search = choose_within(&state, depth, budget).map_err(DriveError::Position)?;
+        let Some(action) = search.deepest().result.best_action.clone() else {
+            break;
+        };
         engine
             .apply_engine_action(action.clone())
             .map_err(DriveError::Client)?;
-        played.push(action);
+        played.push(Played { action, search });
         state = engine.snapshot();
         // A win leaves the side to move as it was, so ask about both.
         if state.phase() != Phase::Playing || state.current_side() != side {
