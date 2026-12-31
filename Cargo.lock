@@ -171,9 +171,11 @@ version = "0.1.0"
 name = "amalgam-gui"
 version = "0.1.0"
 dependencies = [
+ "amalgam-ai",
  "amalgam-cli",
  "amalgam-client",
  "amalgam-engine",
+ "amalgam-scenarios",
  "eframe",
  "image",
  "quick-xml 0.41.0",

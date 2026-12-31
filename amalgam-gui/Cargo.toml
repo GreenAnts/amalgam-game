@@ -15,6 +15,8 @@ description = "Thin desktop client for the Amalgam rules engine"
 
 [dependencies]
 amalgam-engine = { path = "../amalgam-engine" }
+amalgam-ai = { path = "../amalgam-ai" }
+amalgam-scenarios = { path = "../amalgam-scenarios" }
 amalgam-client = { path = "../amalgam-client" }
 amalgam-cli = { path = "../amalgam-cli" }
 eframe = "0.29"

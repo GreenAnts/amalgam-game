@@ -158,6 +158,8 @@ The board client and terminal client both communicate through shared client/engi
 
 The GUI should receive authoritative state/results and display them. It must not reimplement movement, ability, win, notation, or other gameplay rules.
 
+The Workshop's AI Lab shows what the bot makes of a position, so the GUI also depends on `amalgam-ai`, for the evaluator's breakdown and the score convention, and on `amalgam-scenarios`, for positions to look at. It is a view of the bot, not a second one: it searches through the driver, so at a given depth it shows the computer's choice, and anything it plays goes through the client.
+
 ### `amalgam-scenarios`
 
 Owns human-editable scenario documents and saved-game/replay persistence formats.

@@ -66,6 +66,16 @@ impl<T: Clone> TurnHistory<T> {
         !mid_turn && self.redo_target(rest).is_some()
     }
 
+    /// The entries up to the cursor that `wanted` accepts, oldest first:
+    /// what has not been undone.
+    pub fn reached(&self, wanted: impl Fn(&T) -> bool) -> Vec<T> {
+        self.entries[..=self.cursor]
+            .iter()
+            .filter(|entry| wanted(entry))
+            .cloned()
+            .collect()
+    }
+
     /// The snapshot to load for an undo, moving the cursor if needed.
     pub fn undo(&mut self, mid_turn: bool, rest: impl Fn(&T) -> bool) -> Option<T> {
         self.cursor = self.undo_target(mid_turn, rest)?;
@@ -276,6 +286,19 @@ impl LiveSession {
 
     pub fn view(&self) -> &GameView {
         &self.view
+    }
+
+    /// This game as the AI Lab steps through it: where each turn of play
+    /// began, then where the game stands. Undone turns are left out, and so
+    /// is setup, which the bot has no part in.
+    pub fn positions_played(&self) -> Vec<GameState> {
+        let mut positions = self
+            .history
+            .reached(|state| state.phase() == Phase::Playing);
+        if self.view.phase != GamePhase::Setup && positions.last() != Some(&self.state) {
+            positions.push(self.state.clone());
+        }
+        positions
     }
 
     pub fn options(&self) -> &[ActionOption] {

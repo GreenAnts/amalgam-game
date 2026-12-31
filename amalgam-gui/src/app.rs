@@ -15,6 +15,7 @@ use eframe::egui::{
 };
 use std::f32::consts::TAU;
 use std::path::PathBuf;
+use std::time::Duration;
 
 const KEYS_FILE: &str = "keys.conf";
 const OPENINGS_FILE: &str = "openings.txt";
@@ -92,6 +93,11 @@ impl AmalgamApp {
             }
             ShellAction::StartHotseat => self.shell.start_hotseat(&self.theme),
             ShellAction::EndHotseat => self.shell.end_hotseat(),
+            ShellAction::Lab(command) => {
+                self.shell.lab.apply(command);
+                // Show what changed, and start on it, without waiting for input.
+                ctx.request_repaint();
+            }
             ShellAction::ConfirmLeave => self.shell.confirm_leave(&self.theme),
             ShellAction::CancelLeave => self.shell.cancel_leave(),
             ShellAction::BeginRebind(action) => {
@@ -275,6 +281,9 @@ impl eframe::App for AmalgamApp {
         if !blocked {
             self.handle_workshop_keys(ctx);
         }
+        if self.shell.tick_lab() {
+            ctx.request_repaint_after(Duration::from_millis(50));
+        }
 
         let panel_target = if self.chrome.panel.is_some() {
             self.theme.metrics.rail_panel
@@ -319,7 +328,14 @@ impl eframe::App for AmalgamApp {
                             Page::Game,
                             "Shell creates the game whenever the Game page is entered"
                         );
-                        ui::show_page(ui, page, self.shell.nav(), &env, &mut self.chrome)
+                        ui::show_page(
+                            ui,
+                            page,
+                            self.shell.nav(),
+                            &self.shell.lab,
+                            &env,
+                            &mut self.chrome,
+                        )
                     }
                 };
             });

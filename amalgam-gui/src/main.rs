@@ -9,6 +9,7 @@ mod config;
 mod game;
 mod icons;
 mod keys;
+mod lab;
 mod nav;
 mod openings;
 mod shell;

@@ -3,9 +3,11 @@
 //! drops every trace of the game" is testable.
 
 use crate::game::GamePage;
+use crate::lab::AiLab;
 use crate::nav::{Navigator, Outcome, Page, Workbench};
 use crate::openings::OpeningBook;
 use crate::theme::Theme;
+use amalgam_client::GamePhase;
 use amalgam_engine::Side;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,6 +23,9 @@ pub struct Shell {
     nav: Navigator,
     pub game: Option<GamePage>,
     pub confirm: Option<Confirm>,
+    /// The AI Lab workbench's position. It is not a game, and it keeps its
+    /// place while other pages are on screen.
+    pub lab: AiLab,
     openings: OpeningBook,
     /// The side the computer takes in the game on the live match page.
     computer_side: Side,
@@ -32,6 +37,7 @@ impl Shell {
             nav: Navigator::launch(),
             game: None,
             confirm: None,
+            lab: AiLab::new(),
             openings,
             computer_side: Side::Circle,
         }
@@ -95,8 +101,28 @@ impl Shell {
         if self.game_in_progress() {
             self.confirm = Some(Confirm::EndHotseat);
         } else {
-            self.game = None;
+            self.drop_game();
         }
+    }
+
+    /// Ends the game being hosted. Its positions go to the AI Lab; nothing
+    /// else of it survives (NAV-08).
+    fn drop_game(&mut self) {
+        let Some(game) = self.game.take() else {
+            return;
+        };
+        // A game nothing was done in is no reason to lose the one before it.
+        if game.in_progress() || game.session.phase() == GamePhase::GameOver {
+            self.lab.keep_last_game(game.session.positions_played());
+        }
+    }
+
+    /// Lets the AI Lab search while it is on screen. True while there is an
+    /// answer to wait for.
+    pub fn tick_lab(&mut self) -> bool {
+        self.nav.page() == Page::Workshop
+            && self.nav.workbench() == Workbench::AiLab
+            && self.lab.tick()
     }
 
     fn game_in_progress(&self) -> bool {
@@ -129,7 +155,7 @@ impl Shell {
                 self.nav.move_to(to);
                 self.arrived(theme);
             }
-            Some(Confirm::EndHotseat) => self.game = None,
+            Some(Confirm::EndHotseat) => self.drop_game(),
             None => {}
         }
     }
@@ -152,7 +178,7 @@ impl Shell {
                 ));
             }
         } else {
-            self.game = None;
+            self.drop_game();
         }
     }
 }
@@ -161,6 +187,7 @@ impl Shell {
 mod tests {
     use super::*;
     use crate::game::{Command, Interaction};
+    use crate::lab::{LabCommand, Source};
     use crate::theme::{ColorMode, Motion, ThemeId};
     use amalgam_client::{ActionIntent, GamePhase};
 
@@ -270,6 +297,89 @@ mod tests {
         shell.go(Page::Workshop, &t);
         assert!(shell.confirm.is_none());
         assert_eq!(shell.page(), Page::Workshop);
+    }
+
+    // ---- the AI Lab ----------------------------------------------------
+
+    #[test]
+    fn a_game_that_is_left_can_be_looked_into_in_the_ai_lab() {
+        let t = theme();
+        let mut shell = Shell::launch(OpeningBook::load(None).0);
+        shell.play_computer(Side::Circle, &t);
+        let start = shell.game.as_ref().unwrap().session.state().clone();
+        make_a_move(shell.game.as_mut().unwrap());
+        let left = shell.game.as_ref().unwrap().session.state().clone();
+
+        shell.go(Page::Workshop, &t);
+        shell.confirm_leave(&t);
+        assert_eq!(shell.lab.source(), Source::LastGame);
+        assert!(*shell.lab.position() == left, "as it stood");
+        shell.lab.apply(LabCommand::Back);
+        assert!(*shell.lab.position() == start, "and where it began");
+
+        // A game nothing was done in does not take its place.
+        shell.play_computer(Side::Circle, &t);
+        shell.go(Page::Workshop, &t);
+        shell.lab.apply(LabCommand::Load(Source::LastGame));
+        assert!(*shell.lab.position() == left);
+    }
+
+    #[test]
+    fn a_finished_game_gives_the_ai_lab_the_position_before_the_end() {
+        let t = theme();
+        let mut shell = Shell::launch(OpeningBook::load(None).0);
+        shell.play_computer(Side::Circle, &t);
+        let game = shell.game.as_mut().unwrap();
+        game.run_terminal_line(":scenario fire_basic");
+        game.dispatch(Command::Ability(crate::game::Ability::Fire));
+        let target = game.interaction.overlays(&game.facts()).targets[0];
+        game.dispatch(Command::Click(target));
+        assert_eq!(game.session.phase(), GamePhase::GameOver);
+
+        shell.go(Page::Workshop, &t);
+        assert_eq!(shell.lab.source(), Source::LastGame);
+        assert_eq!(
+            shell.lab.winner(),
+            None,
+            "there is still a choice to look at"
+        );
+        assert!(shell.lab.can_go_forward(), "and then how it ended");
+    }
+
+    #[test]
+    fn a_hotseat_game_that_is_ended_goes_to_the_ai_lab_once_play_has_begun() {
+        let t = theme();
+        let mut shell = sandbox(&t);
+        shell.start_hotseat(&t);
+        place_one_gem(shell.game.as_mut().unwrap());
+        shell.end_hotseat();
+        shell.confirm_leave(&t);
+        assert!(
+            !shell.lab.sources().contains(&Source::LastGame),
+            "left during setup: nothing the bot could search"
+        );
+
+        shell.start_hotseat(&t);
+        let game = shell.game.as_mut().unwrap();
+        game.run_terminal_line(":scenario tactic_goal_progress");
+        make_a_move(game);
+        let left = game.session.state().clone();
+        shell.end_hotseat();
+        shell.confirm_leave(&t);
+        assert_eq!(shell.lab.source(), Source::LastGame);
+        assert!(*shell.lab.position() == left);
+        assert!(shell.lab.can_go_back(), "and where it began");
+    }
+
+    #[test]
+    fn the_ai_lab_searches_only_while_it_is_on_screen() {
+        let t = theme();
+        let mut shell = Shell::launch(OpeningBook::load(None).0);
+        assert!(!shell.tick_lab(), "not on the Dashboard");
+        shell.go(Page::Workshop, &t);
+        assert!(!shell.tick_lab(), "not on another workbench");
+        shell.select_workbench(Workbench::AiLab);
+        assert!(shell.tick_lab());
     }
 
     // ---- the Sandbox's hotseat game (SAN-12..16, WRK-11) ----------------

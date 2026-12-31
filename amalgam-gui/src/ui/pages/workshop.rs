@@ -2,12 +2,14 @@
 //! the board stage and a sidebar of tabs) and the *shared* board renderer;
 //! each Workbench only swaps the tools around the board (WRK-01, WRK-10,
 //! WRK-13). The shell owns Workbench selection and nothing else (WRK-01):
-//! every Workbench will own its own interaction state. Today the board is
-//! drawn empty.
+//! every Workbench owns its own interaction state. AI Lab is the first with
+//! tools of its own (`lab.rs`); the others are placeholders around an empty
+//! board.
 
-use super::Env;
+use super::{lab, Env};
 use crate::board::{BoardPainter, BoardTransform};
 use crate::icons::{self, Icon};
+use crate::lab::AiLab;
 use crate::nav::{Navigator, Workbench};
 use crate::theme::{with_alpha, FontRole, Theme};
 use crate::ui::chrome::{board_rail, ChromeState};
@@ -69,8 +71,9 @@ fn info(workbench: Workbench) -> WorkbenchInfo {
 }
 
 pub fn show(
-    ui: &Ui,
+    ui: &mut Ui,
     nav: &Navigator,
+    ai_lab: &AiLab,
     env: &Env,
     state: &mut ChromeState,
     actions: &mut Vec<ShellAction>,
@@ -80,11 +83,47 @@ pub fn show(
     // The shared board renderer, through the same single transform the live
     // game uses (so rotation, hit-testing and overlays will carry over).
     let xf = BoardTransform::new(layout.board, env.view.board_rotation);
-    BoardPainter::new(ui.painter(), xf, env.theme, env.assets).base();
-    stage_caption(ui.painter(), &layout, nav.workbench(), env.theme);
+    let board = BoardPainter::new(ui.painter(), xf, env.theme, env.assets);
+    board.base();
+    let in_lab = nav.workbench() == Workbench::AiLab;
+    if in_lab {
+        lab::board(&board, ai_lab);
+        lab_caption(ui.painter(), &layout, ai_lab, env.theme);
+    } else {
+        stage_caption(ui.painter(), &layout, nav.workbench(), env.theme);
+    }
 
     board_rail(ui, &layout, env, state, actions);
     ribbon(ui, layout.right_rail, nav, env.theme, actions);
+    if in_lab {
+        let rail = layout.right_rail;
+        let body = Rect::from_min_max(
+            pos2(rail.min.x + 16.0, rail.min.y + TABS_HEIGHT + 4.0),
+            pos2(rail.max.x - 6.0, rail.max.y - BOTTOM_STRIP - 4.0),
+        );
+        lab::tools(ui, body, ai_lab, env, actions);
+    }
+}
+
+/// Whose turn it is, in the corner the board's circle leaves free.
+fn lab_caption(painter: &Painter, layout: &GameLayout, ai_lab: &AiLab, theme: &Theme) {
+    let p = &theme.palette;
+    let rect = Rect::from_min_size(layout.opponent.min, vec2(220.0, 46.0));
+    panel(painter, rect, with_alpha(p.rail, 240), p.border_soft, 8.0);
+    painter.text(
+        rect.min + vec2(12.0, 15.0),
+        Align2::LEFT_CENTER,
+        "AI Lab",
+        theme.font(FontRole::Title),
+        p.text,
+    );
+    painter.text(
+        rect.min + vec2(12.0, 33.0),
+        Align2::LEFT_CENTER,
+        lab::turn_line(ai_lab),
+        theme.font(FontRole::Caption),
+        p.text_dim,
+    );
 }
 
 fn stage_caption(painter: &Painter, layout: &GameLayout, workbench: Workbench, theme: &Theme) {
@@ -160,16 +199,19 @@ fn ribbon(ui: &Ui, rect: Rect, nav: &Navigator, theme: &Theme, actions: &mut Vec
         p.border_soft,
     );
 
-    let details = info(nav.workbench());
-    let (x, width) = (rect.min.x + 16.0, rect.width() - 32.0);
-    let mut y = rect.min.y + TABS_HEIGHT + 18.0;
-    for (heading, text, mono) in [
-        ("PURPOSE", details.purpose, false),
-        ("TOOLS", details.tools, false),
-        ("CONFIGURATIONS", details.configurations, false),
-        ("CLI CONTEXT", details.cli, true),
-    ] {
-        y = section(painter, theme, pos2(x, y), width, heading, text, mono);
+    // AI Lab draws its own tools here; the rest say what is to come.
+    if nav.workbench() != Workbench::AiLab {
+        let details = info(nav.workbench());
+        let (x, width) = (rect.min.x + 16.0, rect.width() - 32.0);
+        let mut y = rect.min.y + TABS_HEIGHT + 18.0;
+        for (heading, text, mono) in [
+            ("PURPOSE", details.purpose, false),
+            ("TOOLS", details.tools, false),
+            ("CONFIGURATIONS", details.configurations, false),
+            ("CLI CONTEXT", details.cli, true),
+        ] {
+            y = section(painter, theme, pos2(x, y), width, heading, text, mono);
+        }
     }
 
     // Hotseat is a Sandbox mode (SAN-12): the one control that is not a tab.

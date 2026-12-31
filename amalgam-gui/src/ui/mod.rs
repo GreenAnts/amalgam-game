@@ -16,6 +16,7 @@ pub use pages::show as show_page;
 use crate::board::BoardAssets;
 use crate::game::GamePage;
 use crate::keys::{KeyAction, KeyMap};
+use crate::lab::LabCommand;
 use crate::nav::{Page, Workbench};
 use crate::theme::{ColorMode, Theme, ThemeId};
 use amalgam_engine::Side;
@@ -44,6 +45,8 @@ pub enum ShellAction {
     StartHotseat,
     /// Leave the Sandbox's hotseat game for its editor (SAN-16).
     EndHotseat,
+    /// Something done on the AI Lab workbench.
+    Lab(LabCommand),
     ConfirmLeave,
     CancelLeave,
     /// Start waiting for the key that should trigger this action.

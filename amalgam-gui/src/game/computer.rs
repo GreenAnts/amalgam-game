@@ -11,7 +11,7 @@ use std::thread;
 
 /// How far ahead it looks, in completed turns: the same as `:bot`'s default.
 /// Named levels are the owner's decision and belong in `amalgam-ai`.
-const DEPTH: u32 = 2;
+pub const DEPTH: u32 = driver::DEFAULT_DEPTH;
 
 type Chosen = Result<Option<Action>, SearchPositionError>;
 

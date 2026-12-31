@@ -5,6 +5,7 @@
 
 mod classroom;
 mod dashboard;
+mod lab;
 mod profile;
 mod settings;
 mod skeleton;
@@ -17,6 +18,7 @@ use super::layout::HubLayout;
 use super::widgets::{hit, panel};
 use super::{Env, ShellAction};
 use crate::icons::{self, Icon};
+use crate::lab::AiLab;
 use crate::nav::{Navigator, Page};
 use crate::theme::FontRole;
 use eframe::egui::{pos2, vec2, Align2, Rect, Ui};
@@ -93,15 +95,16 @@ fn frame(ui: &Ui, rect: Rect, env: &Env, header: &Header, actions: &mut Vec<Shel
 
 /// Draws every page except the live game (which has its own entry point).
 pub fn show(
-    ui: &Ui,
+    ui: &mut Ui,
     page: Page,
     nav: &Navigator,
+    lab: &AiLab,
     env: &Env,
     state: &mut ChromeState,
 ) -> Vec<ShellAction> {
     let mut actions = Vec::new();
     if page == Page::Workshop {
-        workshop::show(ui, nav, env, state, &mut actions);
+        workshop::show(ui, nav, lab, env, state, &mut actions);
         return actions;
     }
     let layout = HubLayout::compute(ui.max_rect(), &env.theme.metrics);

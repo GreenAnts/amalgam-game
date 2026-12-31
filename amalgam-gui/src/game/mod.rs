@@ -10,7 +10,9 @@ mod interaction;
 mod plans;
 mod session;
 
+pub use anim::resting_sprites;
 pub use command::{piece_name, Ability, Command};
+pub use computer::DEPTH as COMPUTER_DEPTH;
 pub use interaction::{AbilityState, Facts, Interaction, Overlays};
 pub use session::{LiveSession, MatchKind};
 
@@ -21,7 +23,7 @@ use crate::terminal::{TerminalEffect, TerminalEnvironment};
 use crate::theme::Theme;
 use amalgam_client::{ActionIntent, EngineError, GamePhase};
 use amalgam_engine::{Action, Coord, Side, WinResult};
-use anim::{resting_sprites, Transition};
+use anim::Transition;
 use computer::{Computer, Step};
 use eframe::egui::{self, Key};
 use plans::SetupPlans;
