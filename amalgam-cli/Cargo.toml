@@ -11,3 +11,4 @@ amalgam-ai = { path = "../amalgam-ai" }
 amalgam-client = { path = "../amalgam-client" }
 amalgam-engine = { path = "../amalgam-engine" }
 amalgam-scenarios = { path = "../amalgam-scenarios" }
+amalgam-strategy = { path = "../amalgam-strategy" }

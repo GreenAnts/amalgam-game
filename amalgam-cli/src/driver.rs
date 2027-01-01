@@ -15,6 +15,7 @@ use amalgam_client::{EngineClient, EngineError};
 use amalgam_engine::{Action, Board, GameState, Phase, Rules, SearchPosition, SearchPositionError};
 
 pub use amalgam_ai::{Budget, Depth, IterativeResult, Stop};
+pub use amalgam_strategy::{Strategist, TurnChoice};
 
 /// The depth, in completed turns, that a front end's bot searches unless told
 /// otherwise. A placeholder until there are named levels.
@@ -117,4 +118,24 @@ pub fn play_turn_within(
         }
     }
     Ok(played)
+}
+
+/// Play a whole turn with the planning bot (`amalgam-strategy`) through
+/// `engine`, for whichever side is to move. `bot` remembers each side's plans
+/// between calls. `None` means it had nothing to play: it takes a game in play,
+/// at the start of a turn.
+pub fn play_planned_turn(
+    engine: &mut dyn EngineClient,
+    bot: &mut Strategist,
+) -> Result<Option<TurnChoice>, DriveError> {
+    let choice = bot.choose_turn(&engine.snapshot(), &Rules::standard(), &Board::standard());
+    if choice.actions.is_empty() {
+        return Ok(None);
+    }
+    for action in &choice.actions {
+        engine
+            .apply_engine_action(action.clone())
+            .map_err(DriveError::Client)?;
+    }
+    Ok(Some(choice))
 }

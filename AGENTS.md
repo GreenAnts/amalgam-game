@@ -7,9 +7,10 @@ Do not create new architecture, roadmap, review or changelog documents when a de
 ## Start here
 
 1. `agent-log/README.md`: how a session runs, checks its work and delivers it.
-2. `agent-log/next-ai.md` or `agent-log/next-gui.md`: the task queue for your track.
+2. `agent-log/next-ai.md`, `next-gui.md` or `next-strategy.md`: the task queue for your track.
 3. This file. Always read the opening of "Non-negotiable architecture", "Documentation discipline", "Process and verification" and "Change discipline for future agents". Then the sections for what you touch:
    - bot or search: "`amalgam-engine`", "`amalgam-client`", "`amalgam-ai`", "Purity, determinism, and AI readiness", "State identity and replay", "Multi-stage search semantics", "Testing requirements", "Client command rules";
+   - strategy: "`amalgam-strategy`", "`amalgam-ai`", "Testing requirements";
    - GUI: "`amalgam-client`", "`amalgam-cli`", "GUI", "GUI constraints", "Testing requirements".
 
 ## Mission
@@ -73,7 +74,7 @@ amalgam-engine
                 +--> amalgam-gui
 ```
 
-`amalgam-sim` and `amalgam-ai` each depend only on `amalgam-engine` in production, exactly as diagrammed, and are siblings: neither depends on the other. `amalgam-scenarios` is a dev-dependency of their tests/benches only, not a second production edge into either, and `amalgam-ai`'s tests also use `amalgam-sim` (see `amalgam-ai` below). Whatever needs two branches of the diagram sits above both of them: a self-play harness that plays a search bot through the match runner needs `amalgam-sim` and `amalgam-ai`, and the driver that lets a front end play a bot (described under `amalgam-ai`) needs `amalgam-ai` and `amalgam-client`.
+`amalgam-sim` and `amalgam-ai` each depend only on `amalgam-engine` in production, exactly as diagrammed, and are siblings: neither depends on the other. `amalgam-scenarios` is a dev-dependency of their tests/benches only, not a second production edge into either, and `amalgam-ai`'s tests also use `amalgam-sim` (see `amalgam-ai` below). Whatever needs two branches of the diagram sits above both of them: a self-play harness that plays a search bot through the match runner needs `amalgam-sim` and `amalgam-ai`, and the driver that lets a front end play a bot (described under `amalgam-ai`) needs `amalgam-ai` and `amalgam-client`. `amalgam-strategy` needs `amalgam-ai` and `amalgam-scenarios`, and `amalgam-cli` uses it.
 
 The exact future crate split can evolve, but these ownership rules do not.
 
@@ -211,6 +212,16 @@ Baseline game-tree search over `SearchPosition`. In production it depends only o
 **The search benchmark** is `amalgam-ai/benches/search_throughput.rs`, beside what it measures, so the two siblings gain no edge. Its positions are its own frozen scenario files (`benches/positions/`), not the built-ins, so that replacing the `standard` placeholder moves none of its figures. Read a change's exact counts there before its times.
 
 **Tactical fixtures** are the `tactic_*` scenarios in `amalgam-scenarios/scenarios/`, each hand-authored and minimal so that a failure points at one idea: an immediate win, a win that takes two or three actions of one turn, a forced defense, a capture that loses the piece back, goal progress with nothing to take, and a swap no step can reach. `amalgam-ai/tests/tactics.rs` states what is true of each -- a forced position has one best action, an equivalent one a set of them, pinned exactly -- and never pins a heuristic value, which moves with the weights. They are in `builtin_names()`, so `amalgam-scenarios/tests/search_position_equivalence.rs` walks them like every built-in, and `every_tactical_fixture_has_a_test_and_every_test_a_fixture` keeps the registered `tactic_*` set and the tests' set the same.
+
+### `amalgam-strategy`
+
+The planning bot and the strategy track's tools: watching and matching bots, reviewing recorded games, tactics puzzles. Its purpose is to find out how the game is won, play that, and show the owner where a rule looks broken.
+
+- **Judgement is this crate's; search is `amalgam-ai`'s.** It decides what to aim for and what a position is worth for those aims, and `amalgam-ai`'s search picks the moves through the `Evaluator` trait. It asks the engine every rules question.
+- **A claim about strategy is something that runs.** An idea is a plan in the code; a tactic is a puzzle in `puzzles/`; "stronger" means the bot wins more in `arena` from varied openings and still solves every puzzle. Prose alone establishes nothing, so there is no strategy document.
+- **Bots share blind spots**, so matches between them do not show that a strategy is good. Games against the owner are the outside check: each one the bot loses becomes a puzzle, or a logged reason why not.
+- **It opens from `openings.txt`**, which holds setups picked to get pieces moving. By the owner's decision the `standard` layout, chosen for older rules, is not a basis for judging strategy; it remains a fixture for code, rules and speed tests.
+- **Deterministic**: asked the same positions in the same order, it chooses the same turns.
 
 ## Canonical notation vs player input
 
@@ -428,6 +439,8 @@ Sequencing, rationale and technique live in `AMALGAM_AI_IMPLEMENTATION_PLAN.md`;
 - training-data derivation;
 - deterministic benchmark scenarios;
 - evaluation suites.
+
+The strategy track (`amalgam-strategy`) runs alongside: its bot is a baseline to beat, and its games and puzzles start the corpus and the suites.
 
 ### Phase 7 — Networking
 

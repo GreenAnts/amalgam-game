@@ -1,0 +1,12 @@
+[package]
+name = "amalgam-strategy"
+version = "0.1.0"
+edition = "2021"
+rust-version.workspace = true
+license.workspace = true
+description = "The planning bot, and the tools that test strategy ideas against it"
+
+[dependencies]
+amalgam-ai = { path = "../amalgam-ai" }
+amalgam-engine = { path = "../amalgam-engine" }
+amalgam-scenarios = { path = "../amalgam-scenarios" }

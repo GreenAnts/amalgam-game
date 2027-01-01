@@ -6,6 +6,7 @@ members = [
     "amalgam-scenarios",
     "amalgam-sim",
     "amalgam-ai",
+    "amalgam-strategy",
     "amalgam-cli",
     "amalgam-gui",
 ]

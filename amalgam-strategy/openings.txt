@@ -1,0 +1,21 @@
+# Fast setups, picked for how quickly pieces get forward (safety not counted). Same format as amalgam-gui/assets/openings.txt
+# Fast setup 1
+0S: aG(1,-8) aG(1,-11) jG(1,-9) jG(1,-10) pG(2,-10) pG(-1,-9) rG(2,-7) rG(-1,-8)
+# Fast setup 1
+0C: aG(-1,8) aG(-1,11) jG(-1,9) jG(-1,10) pG(-2,10) pG(1,9) rG(-2,7) rG(1,8)
+# Fast setup 2
+0S: aG(-1,-8) aG(2,-9) jG(1,-11) jG(1,-10) pG(2,-7) pG(-1,-10) rG(6,-7) rG(2,-11)
+# Fast setup 2
+0C: aG(1,8) aG(-2,9) jG(-1,11) jG(-1,10) pG(-2,7) pG(1,10) rG(-6,7) rG(-2,11)
+# Fast setup 3
+0S: aG(-6,-8) aG(-5,-10) jG(-4,-11) jG(-5,-9) pG(2,-7) pG(-6,-10) rG(2,-10) rG(-4,-9)
+# Fast setup 3
+0C: aG(6,8) aG(5,10) jG(4,11) jG(5,9) pG(-2,7) pG(6,10) rG(-2,10) rG(4,9)
+# Fast setup 4
+0S: aG(1,-10) aG(2,-9) jG(2,-10) jG(2,-11) pG(3,-11) pG(-2,-9) rG(-2,-7) rG(-6,-8)
+# Fast setup 4
+0C: aG(-1,10) aG(-2,9) jG(-2,10) jG(-2,11) pG(-3,11) pG(2,9) rG(2,7) rG(6,8)
+# Fast setup 5
+0S: aG(-3,-10) aG(-1,-8) jG(-2,-10) jG(-1,-11) pG(-3,-11) pG(-2,-11) rG(-6,-7) rG(-2,-7)
+# Fast setup 5
+0C: aG(3,10) aG(1,8) jG(2,10) jG(1,11) pG(3,11) pG(2,11) rG(6,7) rG(2,7)

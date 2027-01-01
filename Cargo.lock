@@ -154,6 +154,7 @@ dependencies = [
  "amalgam-client",
  "amalgam-engine",
  "amalgam-scenarios",
+ "amalgam-strategy",
 ]
 
 [[package]]
@@ -199,6 +200,15 @@ dependencies = [
  "criterion",
  "rand",
  "rand_chacha",
+]
+
+[[package]]
+name = "amalgam-strategy"
+version = "0.1.0"
+dependencies = [
+ "amalgam-ai",
+ "amalgam-engine",
+ "amalgam-scenarios",
 ]
 
 [[package]]

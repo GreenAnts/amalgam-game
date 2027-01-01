@@ -1,5 +1,5 @@
 use amalgam_client::{ActionIntent, ActionKind, EngineClient, EngineError, EngineMode, GamePhase};
-use amalgam_engine::{Action, Coord, PieceKind, Side};
+use amalgam_engine::{Action, Coord, PieceKind, Side, TurnStage};
 use amalgam_scenarios::{
     builtin_names, from_game_state, load_named, require_save_point, write_game_to_path,
     write_to_path, SavedGame, ScenarioDocument,
@@ -45,6 +45,8 @@ pub struct CliSession {
     initial_scenario: Option<ScenarioDocument>,
     history_anchor: usize,
     pending_notation: Option<String>,
+    /// The planning bot, for `:bot plan`.
+    planner: driver::Strategist,
 }
 
 impl CliSession {
@@ -57,6 +59,7 @@ impl CliSession {
             initial_scenario: Some(initial_scenario),
             history_anchor: 0,
             pending_notation: None,
+            planner: driver::Strategist::default(),
         })
     }
 
@@ -67,6 +70,7 @@ impl CliSession {
             initial_scenario: None,
             history_anchor: 0,
             pending_notation: None,
+            planner: driver::Strategist::default(),
         }
     }
 
@@ -245,6 +249,7 @@ impl CliSession {
             ":loadgame PATH        load a saved game",
             ":replay [N]           show the first N turn records (read-only)",
             ":checkout N           load the position after N turn records (replaces session)",
+            ":bot plan             let the planning bot play a whole turn, and say what it is after",
             ":clear                clear client-side interaction",
             ":quit                 exit the client",
         ] {
@@ -498,8 +503,56 @@ impl CliSession {
         }
     }
 
+    /// Have the planning bot play a whole turn (see [`driver::play_planned_turn`]).
+    fn planned_bot(&mut self, engine: &mut dyn EngineClient) -> CliResponse {
+        match engine.view().phase {
+            GamePhase::Setup => {
+                return CliResponse::default().message("✗ The bot cannot play during setup.")
+            }
+            GamePhase::GameOver => {
+                return CliResponse::default().message("✗ The game is over.");
+            }
+            GamePhase::Playing => {}
+        }
+        if engine.snapshot().turn().stage != TurnStage::Start {
+            return CliResponse::default().message(
+                "✗ The planning bot plays whole turns. Finish this one first (End Turn, or :end).",
+            );
+        }
+
+        let started = Instant::now();
+        let choice = match driver::play_planned_turn(engine, &mut self.planner) {
+            Ok(Some(choice)) => choice,
+            Ok(None) => {
+                return CliResponse::default()
+                    .message("The bot has nothing to play: the side to move has no legal action.")
+            }
+            Err(error) => {
+                return CliResponse::default()
+                    .message(format!("✗ The bot could not play: {error}"))
+                    .with_effect(CliEffect::ClearInteraction)
+            }
+        };
+        let record = engine.history().pop().unwrap_or_default();
+        let mut response = CliResponse::default()
+            .message(format!("✓ Bot played. {record}"))
+            .message(format!(
+                "{} ({:.1} s)",
+                choice.plan,
+                started.elapsed().as_secs_f32()
+            ))
+            .with_effect(CliEffect::ClearInteraction);
+        if engine.view().phase == GamePhase::GameOver {
+            response.messages.push("Game over.".to_owned());
+        }
+        response
+    }
+
     /// Have the bot play what is left of the current turn (see [`driver`]).
-    fn bot(&self, args: Vec<&str>, engine: &mut dyn EngineClient) -> CliResponse {
+    fn bot(&mut self, args: Vec<&str>, engine: &mut dyn EngineClient) -> CliResponse {
+        if matches!(args.as_slice(), [word] if word.eq_ignore_ascii_case("plan")) {
+            return self.planned_bot(engine);
+        }
         let limit = match args.as_slice() {
             [] => driver::Depth::new(driver::DEFAULT_DEPTH)
                 .map(|depth| (depth, driver::Budget::default())),
@@ -1162,5 +1215,50 @@ mod tests {
             assert!(says(&response, "Usage: :bot"), "{command}: {response:?}");
             assert_eq!(engine.snapshot(), before, "{command}");
         }
+    }
+
+    #[test]
+    fn the_planning_bot_plays_a_whole_turn() {
+        let mut engine = DirectEngineClient::standard();
+        let mut session = CliSession::setup();
+        let start = amalgam_strategy::setups::fast_start(&Board::standard(), 0, 0);
+        engine.load_state(start).unwrap();
+
+        for side in [Side::Square, Side::Circle] {
+            assert_eq!(engine.view().current_side, side);
+            let response = session.execute(":bot plan", &mut engine);
+            assert!(
+                response.messages[0].starts_with("✓ Bot played. 1"),
+                "{response:?}"
+            );
+            assert!(response.messages[1].contains(" s)"), "{response:?}");
+        }
+        assert_eq!(engine.history().len(), 2);
+        assert_eq!(engine.view().current_side, Side::Square);
+    }
+
+    #[test]
+    fn the_planning_bot_leaves_a_turn_under_way_alone() {
+        let mut engine = DirectEngineClient::standard();
+        let mut session = CliSession::setup();
+        let start = amalgam_strategy::setups::fast_start(&Board::standard(), 0, 0);
+        engine.load_state(start.clone()).unwrap();
+        // A first action that leaves the turn open.
+        let (rules, board) = (Rules::standard(), Board::standard());
+        let open = amalgam_engine::turn::legal_actions(&start, &rules, &board, Side::Square)
+            .into_iter()
+            .find(|action| {
+                let mut trial = DirectEngineClient::standard();
+                trial.load_state(start.clone()).unwrap();
+                trial.apply_engine_action(action.clone()).is_ok()
+                    && trial.view().current_side == Side::Square
+            })
+            .expect("some action leaves a follow-up");
+        engine.apply_engine_action(open).unwrap();
+        let before = engine.snapshot();
+
+        let response = session.execute(":bot plan", &mut engine);
+        assert!(response.messages[0].starts_with("✗"), "{response:?}");
+        assert_eq!(engine.snapshot(), before);
     }
 }
