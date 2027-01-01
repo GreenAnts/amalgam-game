@@ -12,6 +12,7 @@ mod keys;
 mod lab;
 mod nav;
 mod openings;
+mod replay;
 mod shell;
 mod terminal;
 mod theme;

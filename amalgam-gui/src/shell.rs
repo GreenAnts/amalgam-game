@@ -6,7 +6,8 @@ use crate::game::GamePage;
 use crate::lab::AiLab;
 use crate::nav::{Navigator, Outcome, Page, Workbench};
 use crate::openings::OpeningBook;
-use crate::theme::Theme;
+use crate::replay::Replay;
+use crate::theme::{Motion, Theme};
 use amalgam_client::GamePhase;
 use amalgam_engine::Side;
 
@@ -26,6 +27,8 @@ pub struct Shell {
     /// The AI Lab workbench's position. It is not a game, and it keeps its
     /// place while other pages are on screen.
     pub lab: AiLab,
+    /// The Replay workbench's game, which likewise outlives its page.
+    pub replay: Replay,
     openings: OpeningBook,
     /// The side the computer takes in the game on the live match page.
     computer_side: Side,
@@ -38,6 +41,7 @@ impl Shell {
             game: None,
             confirm: None,
             lab: AiLab::new(),
+            replay: Replay::default(),
             openings,
             computer_side: Side::Circle,
         }
@@ -105,15 +109,18 @@ impl Shell {
         }
     }
 
-    /// Ends the game being hosted. Its positions go to the AI Lab; nothing
-    /// else of it survives (NAV-08).
+    /// Ends the game being hosted. Its positions go to Replay and the AI Lab;
+    /// nothing else of it survives (NAV-08).
     fn drop_game(&mut self) {
         let Some(game) = self.game.take() else {
             return;
         };
         // A game nothing was done in is no reason to lose the one before it.
         if game.in_progress() || game.session.phase() == GamePhase::GameOver {
-            self.lab.keep_last_game(game.session.positions_played());
+            let positions = game.session.positions_played();
+            self.replay
+                .keep(positions.clone(), game.session.computer_side());
+            self.lab.keep_last_game(positions);
         }
     }
 
@@ -123,6 +130,25 @@ impl Shell {
         self.nav.page() == Page::Workshop
             && self.nav.workbench() == Workbench::AiLab
             && self.lab.tick()
+    }
+
+    /// Plays the replay while it is on screen, and holds it otherwise. Returns
+    /// how many seconds it can wait for its next frame, if it needs one.
+    pub fn tick_replay(&mut self, now: f64, motion: Motion) -> Option<f64> {
+        if self.nav.page() == Page::Workshop && self.nav.workbench() == Workbench::Replay {
+            self.replay.tick(now, motion)
+        } else {
+            self.replay.pause();
+            None
+        }
+    }
+
+    /// Takes the position the replay is showing to the AI Lab.
+    pub fn open_replay_in_lab(&mut self) {
+        if self.replay.position().is_some() {
+            self.lab.show_last_game(self.replay.at());
+            self.select_workbench(Workbench::AiLab);
+        }
     }
 
     fn game_in_progress(&self) -> bool {
@@ -188,7 +214,8 @@ mod tests {
     use super::*;
     use crate::game::{Command, Interaction};
     use crate::lab::{LabCommand, Source};
-    use crate::theme::{ColorMode, Motion, ThemeId};
+    use crate::replay::ReplayCommand;
+    use crate::theme::{ColorMode, ThemeId};
     use amalgam_client::{ActionIntent, GamePhase};
 
     fn theme() -> Theme {
@@ -347,7 +374,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hotseat_game_that_is_ended_goes_to_the_ai_lab_once_play_has_begun() {
+    fn a_hotseat_game_that_is_ended_goes_to_replay_and_the_ai_lab_once_play_has_begun() {
         let t = theme();
         let mut shell = sandbox(&t);
         shell.start_hotseat(&t);
@@ -358,6 +385,7 @@ mod tests {
             !shell.lab.sources().contains(&Source::LastGame),
             "left during setup: nothing the bot could search"
         );
+        assert!(shell.replay.position().is_none(), "nor anything to replay");
 
         shell.start_hotseat(&t);
         let game = shell.game.as_mut().unwrap();
@@ -369,6 +397,8 @@ mod tests {
         assert_eq!(shell.lab.source(), Source::LastGame);
         assert!(*shell.lab.position() == left);
         assert!(shell.lab.can_go_back(), "and where it began");
+        assert!(shell.replay.end() == Some(&left));
+        assert_eq!(shell.replay.computer_side(), None);
     }
 
     #[test]
@@ -380,6 +410,55 @@ mod tests {
         assert!(!shell.tick_lab(), "not on another workbench");
         shell.select_workbench(Workbench::AiLab);
         assert!(shell.tick_lab());
+    }
+
+    // ---- Replay ----------------------------------------------------------
+
+    #[test]
+    fn a_game_that_is_left_can_be_replayed_and_taken_to_the_ai_lab() {
+        let t = theme();
+        let mut shell = Shell::launch(OpeningBook::load(None).0);
+        shell.play_computer(Side::Circle, &t);
+        let start = shell.game.as_ref().unwrap().session.state().clone();
+        make_a_move(shell.game.as_mut().unwrap());
+        let left = shell.game.as_ref().unwrap().session.state().clone();
+        shell.go(Page::Workshop, &t);
+        shell.confirm_leave(&t);
+
+        assert_eq!(shell.replay.computer_side(), Some(Side::Circle));
+        assert!(shell.replay.position() == Some(&start), "from the start");
+        assert!(shell.replay.end() == Some(&left));
+        assert_eq!(shell.replay.turns().len(), 1);
+
+        shell.select_workbench(Workbench::Replay);
+        shell.open_replay_in_lab();
+        assert_eq!(shell.nav().workbench(), Workbench::AiLab);
+        assert_eq!(shell.lab.source(), Source::LastGame);
+        assert!(*shell.lab.position() == start, "the position replay was on");
+        shell.lab.apply(LabCommand::Forward);
+        assert!(*shell.lab.position() == left, "with the turns after it");
+    }
+
+    #[test]
+    fn a_replay_plays_only_while_it_is_on_screen() {
+        let t = theme();
+        let mut shell = Shell::launch(OpeningBook::load(None).0);
+        shell.play_computer(Side::Circle, &t);
+        make_a_move(shell.game.as_mut().unwrap());
+        shell.go(Page::Workshop, &t);
+        shell.confirm_leave(&t);
+        shell.select_workbench(Workbench::Replay);
+        shell
+            .replay
+            .apply(ReplayCommand::Show(1), 0.0, Motion::INSTANT);
+        shell
+            .replay
+            .apply(ReplayCommand::PlayPause, 0.0, Motion::INSTANT);
+        assert!(shell.tick_replay(0.0, Motion::INSTANT).is_some());
+
+        shell.select_workbench(Workbench::Sandbox);
+        assert_eq!(shell.tick_replay(100.0, Motion::INSTANT), None);
+        assert!(!shell.replay.is_playing() && shell.replay.at() == 0);
     }
 
     // ---- the Sandbox's hotseat game (SAN-12..16, WRK-11) ----------------

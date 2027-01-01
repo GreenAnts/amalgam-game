@@ -10,7 +10,7 @@ mod interaction;
 mod plans;
 mod session;
 
-pub use anim::resting_sprites;
+pub use anim::{resting_sprites, Transition};
 pub use command::{piece_name, Ability, Command};
 pub use computer::DEPTH as COMPUTER_DEPTH;
 pub use interaction::{AbilityState, Facts, Interaction, Overlays};
@@ -23,7 +23,6 @@ use crate::terminal::{TerminalEffect, TerminalEnvironment};
 use crate::theme::Theme;
 use amalgam_client::{ActionIntent, EngineError, GamePhase};
 use amalgam_engine::{Action, Coord, Side, WinResult};
-use anim::Transition;
 use computer::{Computer, Step};
 use eframe::egui::{self, Key};
 use plans::SetupPlans;
@@ -1370,6 +1369,21 @@ mod tests {
         assert!(!page.in_progress());
         page.run_terminal_line(":bot 1");
         assert!(page.in_progress());
+    }
+
+    /// Replay and the AI Lab are fed from the undo history, so asking the
+    /// terminal a question must not throw the game's turns away.
+    #[test]
+    fn a_terminal_command_that_changes_nothing_keeps_the_turns_played() {
+        let mut page = computer_page(Side::Circle, Motion::INSTANT);
+        take_a_turn(&mut page);
+        let_computer_play(&mut page);
+        let played = page.session.positions_played();
+        assert_eq!(played.len(), 3, "the start and two turns");
+        page.run_terminal_line(":help");
+        page.run_terminal_line(":state");
+        assert!(page.session.positions_played() == played);
+        assert!(page.can_undo());
     }
 
     /// The computer's actions are drawn from the positions alone. For each

@@ -241,6 +241,17 @@ impl AiLab {
         self.load(Source::LastGame);
     }
 
+    /// Shows the last game as it stood `turns` turns after its first
+    /// position, as the Replay workbench asks.
+    pub fn show_last_game(&mut self, turns: usize) {
+        self.load(Source::LastGame);
+        if self.problem.is_none() {
+            self.at = turns.min(self.line.len() - 1);
+            self.note = "Opened from Replay.".to_owned();
+            self.position_changed();
+        }
+    }
+
     /// Starts the search the position on show needs, or collects its answer.
     /// Called while AI Lab is on screen; true while there is an answer to wait
     /// for. Never blocks.
@@ -834,6 +845,19 @@ mod tests {
         assert!(*lab.position() == positions[1]);
         lab.apply(LabCommand::Forward);
         assert!(*lab.position() == positions[2], "all of it is back");
+    }
+
+    #[test]
+    fn replay_opens_the_last_game_at_the_turn_it_was_showing() {
+        let positions = a_won_game();
+        let mut lab = AiLab::new();
+        lab.keep_last_game(positions.clone());
+        lab.apply(LabCommand::Load(Source::StandardOpening));
+        lab.show_last_game(0);
+        assert_eq!(lab.source(), Source::LastGame);
+        assert!(*lab.position() == positions[0]);
+        lab.apply(LabCommand::Forward);
+        assert!(*lab.position() == positions[1]);
     }
 
     #[test]

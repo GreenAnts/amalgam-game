@@ -18,6 +18,7 @@ use crate::game::GamePage;
 use crate::keys::{KeyAction, KeyMap};
 use crate::lab::LabCommand;
 use crate::nav::{Page, Workbench};
+use crate::replay::ReplayCommand;
 use crate::theme::{ColorMode, Theme, ThemeId};
 use amalgam_engine::Side;
 use eframe::egui::Ui;
@@ -47,6 +48,10 @@ pub enum ShellAction {
     EndHotseat,
     /// Something done on the AI Lab workbench.
     Lab(LabCommand),
+    /// Something done on the Replay workbench.
+    Replay(ReplayCommand),
+    /// Take the position Replay is showing to the AI Lab.
+    ReplayInLab,
     ConfirmLeave,
     CancelLeave,
     /// Start waiting for the key that should trigger this action.

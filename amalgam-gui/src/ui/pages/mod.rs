@@ -7,6 +7,7 @@ mod classroom;
 mod dashboard;
 mod lab;
 mod profile;
+mod replay;
 mod settings;
 mod skeleton;
 mod workshop;
@@ -20,6 +21,7 @@ use super::{Env, ShellAction};
 use crate::icons::{self, Icon};
 use crate::lab::AiLab;
 use crate::nav::{Navigator, Page};
+use crate::replay::Replay;
 use crate::theme::FontRole;
 use eframe::egui::{pos2, vec2, Align2, Rect, Ui};
 
@@ -99,12 +101,13 @@ pub fn show(
     page: Page,
     nav: &Navigator,
     lab: &AiLab,
+    recorded: &Replay,
     env: &Env,
     state: &mut ChromeState,
 ) -> Vec<ShellAction> {
     let mut actions = Vec::new();
     if page == Page::Workshop {
-        workshop::show(ui, nav, lab, env, state, &mut actions);
+        workshop::show(ui, nav, lab, recorded, env, state, &mut actions);
         return actions;
     }
     let layout = HubLayout::compute(ui.max_rect(), &env.theme.metrics);

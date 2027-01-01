@@ -7,12 +7,12 @@ use crate::board::BoardPainter;
 use crate::game::{resting_sprites, COMPUTER_DEPTH};
 use crate::lab::{AiLab, Findings, LabCommand, Status, MAX_DEPTH};
 use crate::theme::{FontRole, Theme};
-use crate::ui::right_rail::side_name;
+use crate::ui::right_rail::{side_name, standing_line};
 use crate::ui::widgets::{button, divider, spaced_text, ButtonStyle};
 use crate::ui::ShellAction;
 use amalgam_ai::{Score, ScoreKind};
 use amalgam_cli::driver::{Depth, Stop};
-use amalgam_engine::{Side, WinMethod};
+use amalgam_engine::Side;
 use eframe::egui::{
     pos2, vec2, Align2, Color32, ComboBox, Rect, RichText, ScrollArea, Sense, Ui, UiBuilder,
 };
@@ -50,17 +50,7 @@ pub fn board(painter: &BoardPainter, lab: &AiLab) {
 
 /// Who moves here, or who won.
 pub fn turn_line(lab: &AiLab) -> String {
-    match lab.winner() {
-        Some(win) => {
-            let how = match win.method {
-                WinMethod::ReachedGoal => "by reaching the goal",
-                WinMethod::Elimination => "by elimination",
-                WinMethod::Resignation => "by resignation",
-            };
-            format!("{} won {how}", side_name(win.winner))
-        }
-        None => format!("{} to move", side_name(lab.side_to_move())),
-    }
+    standing_line(lab.winner(), lab.side_to_move())
 }
 
 /// The sidebar's tools, scrolling where the window is too short for them.
@@ -324,7 +314,7 @@ fn took(time: Duration) -> String {
     }
 }
 
-fn heading(ui: &mut Ui, theme: &Theme, title: &str) {
+pub(super) fn heading(ui: &mut Ui, theme: &Theme, title: &str) {
     let p = &theme.palette;
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
     spaced_text(
@@ -344,7 +334,7 @@ fn heading(ui: &mut Ui, theme: &Theme, title: &str) {
     );
 }
 
-fn text(ui: &mut Ui, theme: &Theme, role: FontRole, color: Color32, words: &str) {
+pub(super) fn text(ui: &mut Ui, theme: &Theme, role: FontRole, color: Color32, words: &str) {
     ui.label(RichText::new(words).font(theme.font(role)).color(color));
 }
 

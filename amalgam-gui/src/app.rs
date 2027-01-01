@@ -98,6 +98,15 @@ impl AmalgamApp {
                 // Show what changed, and start on it, without waiting for input.
                 ctx.request_repaint();
             }
+            ShellAction::Replay(command) => {
+                let now = ctx.input(|i| i.time);
+                self.shell.replay.apply(command, now, self.theme.motion);
+                ctx.request_repaint();
+            }
+            ShellAction::ReplayInLab => {
+                self.shell.open_replay_in_lab();
+                ctx.request_repaint();
+            }
             ShellAction::ConfirmLeave => self.shell.confirm_leave(&self.theme),
             ShellAction::CancelLeave => self.shell.cancel_leave(),
             ShellAction::BeginRebind(action) => {
@@ -284,6 +293,10 @@ impl eframe::App for AmalgamApp {
         if self.shell.tick_lab() {
             ctx.request_repaint_after(Duration::from_millis(50));
         }
+        let now = ctx.input(|i| i.time);
+        if let Some(wait) = self.shell.tick_replay(now, self.theme.motion) {
+            ctx.request_repaint_after(Duration::from_secs_f64(wait));
+        }
 
         let panel_target = if self.chrome.panel.is_some() {
             self.theme.metrics.rail_panel
@@ -333,6 +346,7 @@ impl eframe::App for AmalgamApp {
                             page,
                             self.shell.nav(),
                             &self.shell.lab,
+                            &self.shell.replay,
                             &env,
                             &mut self.chrome,
                         )

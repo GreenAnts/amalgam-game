@@ -244,11 +244,15 @@ impl LiveSession {
         self.refresh()
     }
 
-    /// The terminal (or any other client of the engine) changed state behind
-    /// our back: adopt it and restart undo history from here.
+    /// The terminal (or any other client of the engine) may have changed state
+    /// behind our back: adopt it. A changed position restarts undo history from
+    /// here; one that is as it was, as after `:help`, keeps the turns played.
     pub fn resync(&mut self) -> Result<(), EngineError> {
+        let changed = self.client.snapshot() != self.state;
         let refreshed = self.refresh();
-        self.history = TurnHistory::new(self.state.clone());
+        if changed {
+            self.history = TurnHistory::new(self.state.clone());
+        }
         refreshed
     }
 

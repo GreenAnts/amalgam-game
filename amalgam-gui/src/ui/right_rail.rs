@@ -9,7 +9,7 @@ use crate::icons::Icon;
 use crate::keys::KeyAction;
 use crate::theme::{with_alpha, FontRole, Theme};
 use amalgam_client::GamePhase;
-use amalgam_engine::Side;
+use amalgam_engine::{Side, WinMethod, WinResult};
 use eframe::egui::{
     self, pos2,
     text::{LayoutJob, TextFormat},
@@ -23,6 +23,21 @@ pub fn side_name(side: Side) -> &'static str {
     match side {
         Side::Square => "Squares",
         Side::Circle => "Circles",
+    }
+}
+
+/// Who moves in a position, or who won it.
+pub fn standing_line(winner: Option<WinResult>, to_move: Side) -> String {
+    match winner {
+        Some(win) => {
+            let how = match win.method {
+                WinMethod::ReachedGoal => "by reaching the goal",
+                WinMethod::Elimination => "by elimination",
+                WinMethod::Resignation => "by resignation",
+            };
+            format!("{} won {how}", side_name(win.winner))
+        }
+        None => format!("{} to move", side_name(to_move)),
     }
 }
 
@@ -106,7 +121,7 @@ fn tabs(ui: &Ui, rect: Rect, page: &mut GamePage, theme: &Theme) {
 /// One notation line as coloured text (see `notation` for the token classes):
 /// gems and the abilities that share their colour stand out, coordinates and
 /// the turn prefix recede.
-fn notation_job(line: &str, theme: &Theme, width: f32) -> LayoutJob {
+pub fn notation_job(line: &str, theme: &Theme, width: f32) -> LayoutJob {
     let p = &theme.palette;
     let mut job = LayoutJob::default();
     job.wrap.max_width = width;

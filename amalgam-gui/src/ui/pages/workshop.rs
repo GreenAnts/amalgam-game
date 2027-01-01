@@ -2,15 +2,16 @@
 //! the board stage and a sidebar of tabs) and the *shared* board renderer;
 //! each Workbench only swaps the tools around the board (WRK-01, WRK-10,
 //! WRK-13). The shell owns Workbench selection and nothing else (WRK-01):
-//! every Workbench owns its own interaction state. AI Lab is the first with
-//! tools of its own (`lab.rs`); the others are placeholders around an empty
-//! board.
+//! every Workbench owns its own interaction state. AI Lab (`lab.rs`) and Replay
+//! (`replay.rs`) have tools of their own; the others are placeholders around an
+//! empty board.
 
-use super::{lab, Env};
+use super::{lab, replay, Env};
 use crate::board::{BoardPainter, BoardTransform};
 use crate::icons::{self, Icon};
 use crate::lab::AiLab;
 use crate::nav::{Navigator, Workbench};
+use crate::replay::Replay;
 use crate::theme::{with_alpha, FontRole, Theme};
 use crate::ui::chrome::{board_rail, ChromeState};
 use crate::ui::layout::GameLayout;
@@ -74,6 +75,7 @@ pub fn show(
     ui: &mut Ui,
     nav: &Navigator,
     ai_lab: &AiLab,
+    recorded: &Replay,
     env: &Env,
     state: &mut ChromeState,
     actions: &mut Vec<ShellAction>,
@@ -85,45 +87,52 @@ pub fn show(
     let xf = BoardTransform::new(layout.board, env.view.board_rotation);
     let board = BoardPainter::new(ui.painter(), xf, env.theme, env.assets);
     board.base();
-    let in_lab = nav.workbench() == Workbench::AiLab;
-    if in_lab {
-        lab::board(&board, ai_lab);
-        lab_caption(ui.painter(), &layout, ai_lab, env.theme);
-    } else {
-        stage_caption(ui.painter(), &layout, nav.workbench(), env.theme);
+    let workbench = nav.workbench();
+    match workbench {
+        Workbench::AiLab => {
+            lab::board(&board, ai_lab);
+            let line = lab::turn_line(ai_lab);
+            corner_caption(ui.painter(), &layout, "AI Lab", &line, env.theme);
+        }
+        Workbench::Replay => {
+            replay::board(&board, recorded, ui.input(|i| i.time));
+            let line = replay::turn_line(recorded);
+            corner_caption(ui.painter(), &layout, "Replay", &line, env.theme);
+        }
+        _ => stage_caption(ui.painter(), &layout, workbench, env.theme),
     }
 
     board_rail(ui, &layout, env, state, actions);
     ribbon(ui, layout.right_rail, nav, env.theme, actions);
-    if in_lab {
-        let rail = layout.right_rail;
-        let body = Rect::from_min_max(
-            pos2(rail.min.x + 16.0, rail.min.y + TABS_HEIGHT + 4.0),
-            pos2(rail.max.x - 6.0, rail.max.y - BOTTOM_STRIP - 4.0),
-        );
-        lab::tools(ui, body, ai_lab, env, actions);
+    let rail = layout.right_rail;
+    let body = Rect::from_min_max(
+        pos2(rail.min.x + 16.0, rail.min.y + TABS_HEIGHT + 4.0),
+        pos2(rail.max.x - 6.0, rail.max.y - BOTTOM_STRIP - 4.0),
+    );
+    match workbench {
+        Workbench::AiLab => lab::tools(ui, body, ai_lab, env, actions),
+        Workbench::Replay => replay::tools(ui, body, recorded, env, actions),
+        _ => {}
     }
 }
 
-/// Whose turn it is, in the corner the board's circle leaves free.
-fn lab_caption(painter: &Painter, layout: &GameLayout, ai_lab: &AiLab, theme: &Theme) {
+/// A workbench's name and where its position stands, in the corner the board's
+/// circle leaves free.
+fn corner_caption(painter: &Painter, layout: &GameLayout, title: &str, line: &str, theme: &Theme) {
     let p = &theme.palette;
-    let rect = Rect::from_min_size(layout.opponent.min, vec2(220.0, 46.0));
+    let line = painter.layout_no_wrap(line.to_owned(), theme.font(FontRole::Caption), p.text_dim);
+    let width = (line.size().x + 24.0).max(220.0);
+    let rect = Rect::from_min_size(layout.opponent.min, vec2(width, 46.0));
     panel(painter, rect, with_alpha(p.rail, 240), p.border_soft, 8.0);
     painter.text(
         rect.min + vec2(12.0, 15.0),
         Align2::LEFT_CENTER,
-        "AI Lab",
+        title,
         theme.font(FontRole::Title),
         p.text,
     );
-    painter.text(
-        rect.min + vec2(12.0, 33.0),
-        Align2::LEFT_CENTER,
-        lab::turn_line(ai_lab),
-        theme.font(FontRole::Caption),
-        p.text_dim,
-    );
+    let at = pos2(rect.min.x + 12.0, rect.min.y + 33.0 - line.size().y / 2.0);
+    painter.galley(at, line, p.text_dim);
 }
 
 fn stage_caption(painter: &Painter, layout: &GameLayout, workbench: Workbench, theme: &Theme) {
@@ -199,8 +208,8 @@ fn ribbon(ui: &Ui, rect: Rect, nav: &Navigator, theme: &Theme, actions: &mut Vec
         p.border_soft,
     );
 
-    // AI Lab draws its own tools here; the rest say what is to come.
-    if nav.workbench() != Workbench::AiLab {
+    // AI Lab and Replay draw their own tools here; the rest say what is to come.
+    if !matches!(nav.workbench(), Workbench::AiLab | Workbench::Replay) {
         let details = info(nav.workbench());
         let (x, width) = (rect.min.x + 16.0, rect.width() - 32.0);
         let mut y = rect.min.y + TABS_HEIGHT + 18.0;
