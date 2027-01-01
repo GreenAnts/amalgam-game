@@ -242,7 +242,7 @@ impl CliSession {
             ":scenario list|NAME   load a built-in or JSON scenario",
             ":place GEM X Y        place a setup gem",
             ":end                  end the current turn",
-            ":bot [DEPTH | TIME]   let the bot finish this turn (turns deep, default 2; or e.g. 5s)",
+            ":bot [DEPTH | TIME]   let the bot finish this turn (turns deep, default 4; or e.g. 5s)",
             ":reset                reset the client position",
             ":save PATH            save the current position as JSON",
             ":savegame PATH        save initial position + history",

@@ -19,7 +19,7 @@ The strategy track now has a match runner with varied openings (`arena` in `amal
 - A harness above `amalgam-ai` and `amalgam-sim` that plays paired batches from varied openings.
 - Tune the evaluator's `Weights` against it.
 - Try using a depth that the budget cut short. `search_iterative` drops it whole, so the bot can ignore a loss it has already seen there.
-- Proposed test for the milestone, for the owner to confirm: the bot answers within a few seconds, clearly beats the depth-2 bot that `:bot` plays by default, and gives the owner a real game.
+- Proposed test for the milestone, for the owner to confirm: the bot answers within a few seconds, clearly beats the depth-2 bot that `:bot` used to play by default, and gives the owner a real game.
 
 ## Optional
 
@@ -31,7 +31,6 @@ The strategy track now has a match runner with varied openings (`arena` in `amal
 - Repetition: should a repeated position end the game, draw it, or change nothing? There is no rule now, so games can go back and forth forever. A rule would also change what the transposition table may assume.
 - The real start layouts. The owner has retired the `standard` layout for play; it stays as a fixture for code, rules and speed tests. Its replacement has not been picked (`next-strategy.md`).
 - Bot difficulty levels, and which side the bot plays. Until there are levels, the driver names `BasicEvaluator` and holds the default depth; levels belong in `amalgam-ai` (`AGENTS.md`, "A front end drives a bot").
-- `:bot` still defaults to depth 2. It now takes a time as well (`:bot 2s` reached depth 5 from the opening in a release build). Raise the default depth, or make the default a time?
 - Should `:scenario` accept an Amalgam that has left its starting square? Today `:save` writes such a mid-game position and `:scenario` then refuses to load it (`validate_for_rules` in `amalgam-scenarios`).
 
 ## Needs from the other track

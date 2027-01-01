@@ -19,7 +19,7 @@ pub use amalgam_strategy::{Strategist, TurnChoice};
 
 /// The depth, in completed turns, that a front end's bot searches unless told
 /// otherwise. A placeholder until there are named levels.
-pub const DEFAULT_DEPTH: u32 = 2;
+pub const DEFAULT_DEPTH: u32 = 4;
 
 /// The action the bot would play for the side to move in `state`, looking
 /// `depth` completed turns ahead, or `None` if that side has no legal action.

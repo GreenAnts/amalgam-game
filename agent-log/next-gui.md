@@ -29,7 +29,7 @@ When the Sandbox has a position editor, the lab should offer its position too (`
 ## Waiting on the owner (do not decide these)
 
 - Playing Circles, your pieces start at the top of the board. Should the board turn so that yours are at the bottom (`ViewOptions::board_rotation`)?
-- The computer in the GUI plays at `:bot`'s default depth. Whether to raise it is asked in `next-ai.md`.
+- The computer in the GUI plays at `:bot`'s default depth, now 4.
 
 ## Needs from the other track
 
