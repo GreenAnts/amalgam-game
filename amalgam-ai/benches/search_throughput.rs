@@ -9,11 +9,12 @@
 //! ```
 //!
 //! Above each position's timings it prints what the search *did* there: nodes,
-//! cutoffs, branching, heap allocations, score and chosen action. Read those
-//! first. Nodes, cutoffs, score and action are exact and do not depend on the
-//! machine, so a change meant only to make the same search faster must leave all
-//! four alone. A change to ordering shows in nodes and cutoffs before it shows
-//! in any time, and must leave score and action alone.
+//! cutoffs, the transposition table's counts, branching, heap allocations, score
+//! and chosen action. Read those first. All but the allocations are exact and do
+//! not depend on the machine, so a change meant only to make the same search
+//! faster must leave them alone. A change to ordering or the table shows in
+//! nodes and cutoffs before it shows in any time, and must leave score and
+//! action alone.
 //!
 //! The `deepening` row reaches the deepest of those depths one depth at a time,
 //! as a bot does, and counts the positions of every walk. `--baseline` needs a
@@ -29,9 +30,8 @@
 //! copies, so replacing the placeholder `standard` fixture does not move them.
 //! Nothing here is random, so there is no seed to record.
 //!
-//! Not here: a transposition-table hit rate, because there is no table yet; and
-//! legal actions per second, which is the engine's figure and is measured by
-//! `amalgam-sim/benches/engine_throughput.rs`.
+//! Not here: legal actions per second, which is the engine's figure and is
+//! measured by `amalgam-sim/benches/engine_throughput.rs`.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -220,12 +220,14 @@ fn search_fixed_positions(c: &mut Criterion) {
             let result = result.expect("a searchable position");
             let s = result.stats;
             // The nodes that listed their actions and searched them.
-            let interior = s.nodes - s.horizon_leaves - s.terminal_nodes - s.no_action_nodes;
+            let interior =
+                s.nodes - s.horizon_leaves - s.terminal_nodes - s.no_action_nodes - s.table_hits;
             println!(
                 "  depth {depth}: nodes {}, atomic actions {}, completed turns {}, \
                  horizon leaves {}, terminal {}\n    \
                  cutoffs {} ({:.1}% of interior nodes), branching {:.1} per turn, \
                  {:.2} allocations per node\n    \
+                 table lookups {}, answered {}, stored {}\n    \
                  score {:?}, best {}",
                 s.nodes,
                 s.atomic_actions,
@@ -236,6 +238,9 @@ fn search_fixed_positions(c: &mut Criterion) {
                 100.0 * s.cutoffs as f64 / interior as f64,
                 (s.nodes as f64).powf(1.0 / f64::from(depth)),
                 allocations as f64 / s.nodes as f64,
+                s.table_probes,
+                s.table_hits,
+                s.table_stores,
                 result.score,
                 result
                     .best_action
@@ -261,8 +266,9 @@ fn search_fixed_positions(c: &mut Criterion) {
             .collect();
         println!(
             "  deepening to {depth}: nodes {} over walks of {walks:?}, \
-             {:.2} allocations per node",
+             {} answered by the table, {:.2} allocations per node",
             found.stats.nodes,
+            found.stats.table_hits,
             allocations as f64 / found.stats.nodes as f64,
         );
         group.throughput(Throughput::Elements(found.stats.nodes));

@@ -19,20 +19,23 @@
 //!   a result is scored before the horizon can hide it; a same-side continuation
 //!   is neither a level nor a perspective change) apart from the pruning;
 //! * with **alpha-beta**, both in the engine's order and ordered by killers and
-//!   history ([`MoveOrder`]), the value and the chosen action must be the same,
-//!   and the tree no larger -- smaller exactly when a cutoff was counted;
+//!   history ([`MoveOrder`]), with no transposition table, with one, and with one
+//!   so small that its entries keep replacing one another ([`TableSize`]), the
+//!   value and the chosen action must be the same, and the tree no larger --
+//!   smaller exactly when a cutoff or an answer from the table was counted;
 //! * either way the root must come back as it went in.
 //!
 //! The corpora are described in `common/corpus.rs`; each test here asserts that
 //! its corpus really reached what it is meant to exercise (wins, losses, roots in
 //! the middle of a turn, multi-action turns, cutoffs, positions with nothing to
-//! do), so that a corpus that stops doing so fails instead of passing vacuously.
+//! do, positions met twice), so that a corpus that stops doing so fails instead
+//! of passing vacuously.
 
 mod common;
 
 use amalgam_ai::{
     search, BasicEvaluator, Depth, Evaluator, MoveOrder, ScoreKind, SearchConfig, SearchResult,
-    SearchStats,
+    SearchStats, TableSize,
 };
 use amalgam_engine::{Action, Board, GameState, Rules, SearchPosition, Side, TurnStage};
 
@@ -60,6 +63,12 @@ struct Coverage {
     nodes_ordered: u64,
     /// Trees that ordering made a different size.
     trees_reordered: u64,
+    /// Alpha-beta, ordered, with a table of the default size.
+    nodes_tabled: u64,
+    /// Positions a table of the default size answered, in either order.
+    table_hits: u64,
+    /// Positions the tiny table answered.
+    tiny_table_hits: u64,
     no_action_nodes: u64,
     roots_with_no_action: u64,
     roots_offering: RootKinds,
@@ -141,13 +150,14 @@ fn check_alpha_beta(
         "{}",
         context()
     );
-    // A cutoff is counted only where it leaves something out, and what it leaves
-    // out is the only way the tree can shrink: the two go together exactly.
+    // A cutoff is counted only where it leaves something out, and what cutoffs
+    // and the table's answers leave out is the only way the tree can shrink.
     assert_eq!(
-        found.stats.cutoffs > 0,
+        found.stats.cutoffs > 0 || found.stats.table_hits > 0,
         found.stats.nodes < unpruned_nodes,
-        "cutoffs {} but {} nodes against {unpruned_nodes} unpruned; {}",
+        "cutoffs {} and table hits {} but {} nodes against {unpruned_nodes} unpruned; {}",
         found.stats.cutoffs,
+        found.stats.table_hits,
         found.stats.nodes,
         context()
     );
@@ -212,15 +222,43 @@ fn compare(
         context()
     );
 
-    // Alpha-beta, in either order: the same value and the same action, in no
-    // more nodes.
-    let in_engine_order = SearchConfig {
+    // Alpha-beta, in either order, with and without a table: the same value and
+    // the same action, in no more nodes.
+    let tabled = SearchConfig::new(turns);
+    let tabled_in_engine_order = SearchConfig {
         order: MoveOrder::Canonical,
-        ..SearchConfig::new(turns)
+        ..tabled
     };
-    let [pruned, ordered] = [in_engine_order, SearchConfig::new(turns)].map(|config| {
+    let [pruned, ordered, in_order_table, with_table, with_tiny_table] = [
+        SearchConfig {
+            table: TableSize::Off,
+            ..tabled_in_engine_order
+        },
+        SearchConfig {
+            table: TableSize::Off,
+            ..tabled
+        },
+        tabled_in_engine_order,
+        tabled,
+        SearchConfig {
+            table: TableSize::Log2(2),
+            ..tabled
+        },
+    ]
+    .map(|config| {
         let found = search(&mut position, evaluator, config).unwrap();
-        check_alpha_beta(&found, plain.stats.nodes, &oracle, &context);
+        check_alpha_beta(&found, plain.stats.nodes, &oracle, &|| {
+            format!("{config:?}; {}", context())
+        });
+        if config.table == TableSize::Off {
+            let stats = found.stats;
+            assert_eq!(
+                (stats.table_probes, stats.table_hits, stats.table_stores),
+                (0, 0, 0),
+                "{}",
+                context()
+            );
+        }
         found
     });
 
@@ -259,6 +297,9 @@ fn compare(
     coverage.nodes_pruned += pruned.stats.nodes;
     coverage.nodes_ordered += ordered.stats.nodes;
     coverage.trees_reordered += (ordered.stats.nodes != pruned.stats.nodes) as u64;
+    coverage.nodes_tabled += with_table.stats.nodes;
+    coverage.table_hits += in_order_table.stats.table_hits + with_table.stats.table_hits;
+    coverage.tiny_table_hits += with_tiny_table.stats.table_hits;
     coverage.no_action_nodes += plain.stats.no_action_nodes;
     if oracle.best_action.is_none() {
         coverage.roots_with_no_action += 1;
@@ -382,6 +423,7 @@ fn the_search_agrees_with_the_reference_on_random_positions() {
     assert!(coverage.nodes_pruned < coverage.nodes_unpruned);
     assert!(coverage.trees_reordered > 0, "ordering never took effect");
     assert!(coverage.nodes_ordered < coverage.nodes_pruned);
+    assert!(coverage.table_hits > 0, "no table ever answered");
 }
 
 /// The hand-authored scenario fixtures, each isolating one rule, and what

@@ -3,9 +3,10 @@
 //! The Gate 3 baseline (plan Section 25, Stage B) with Gate 4's move ordering:
 //! below the root it tries likely cutoffs first ([`MoveOrder`]). [`search`]
 //! walks the tree once, to a fixed depth; [`crate::iterative`] walks it depth by
-//! depth, under a budget. There is no transposition table yet. Each addition is
-//! held to the baseline, which is still here ([`MoveOrder::Canonical`]), and to
-//! the independent reference.
+//! depth, under a budget. It remembers positions it has searched in a
+//! transposition table ([`crate::table`]). Each addition is held to the
+//! baseline, which is still here ([`MoveOrder::Canonical`] with
+//! [`TableSize::Off`]), and to the independent reference.
 //!
 //! # The tree
 //!
@@ -82,6 +83,19 @@
 //! action. It does not reorder the root: only the previous walk's choice is ever
 //! moved to the front there, as above.
 //!
+//! # The transposition table
+//!
+//! A node below the root that has turns left first looks its position up. A
+//! value found there for exactly that many turns, or a bound on it that falls
+//! outside the window, answers the node without searching it: what a search of
+//! it would have said, so the score and the action are unchanged. A node that
+//! is not answered stores what its search found.
+//!
+//! The root is never answered from the table, since it has an action to choose,
+//! and horizon leaves are not stored, since evaluating one is cheap. An
+//! unpruned search ([`Pruning::Off`]) has no table. What a table relies on is
+//! set out in [`crate::table`].
+//!
 //! # A position with no legal action
 //!
 //! A `Playing` position in which the side to move has no legal action is scored
@@ -128,6 +142,7 @@ use amalgam_engine::{Action, ActionList, Phase, SearchPosition, Side, TurnStage,
 use crate::eval::Evaluator;
 use crate::order::{Memory, Picker};
 use crate::score::Score;
+use crate::table::{Bound, Record, Table, TableSize};
 
 /// How deep to search, in completed turns (see the module documentation): at
 /// least one, because a search that looks at no turn has no action to return.
@@ -173,12 +188,12 @@ pub enum Pruning {
     /// Alpha-beta. The default, and what a bot uses.
     #[default]
     AlphaBeta,
-    /// No cutoffs: plain minimax over exactly the same tree. It returns the same
-    /// score and action, slower, and visits every node a turn-bounded walk can
-    /// reach -- which is what lets a test compare the tree walk itself (depth
-    /// accounting, terminal handling, stage handling), node for node, against
-    /// the independent reference, separately from the pruning. It is also the
-    /// baseline for what alpha-beta saves.
+    /// No cutoffs and no transposition table: plain minimax over exactly the
+    /// same tree. It returns the same score and action, slower, and visits every
+    /// node a turn-bounded walk can reach -- which is what lets a test compare
+    /// the tree walk itself (depth accounting, terminal handling, stage
+    /// handling), node for node, against the independent reference, separately
+    /// from the pruning. It is also the baseline for what the two save.
     Off,
 }
 
@@ -191,26 +206,32 @@ pub enum MoveOrder {
     /// what a bot uses.
     #[default]
     KillersAndHistory,
-    /// The engine's canonical order at every node: the Gate 3 search, which the
-    /// ordered one is checked against.
+    /// The engine's canonical order at every node: with no table, the Gate 3
+    /// search, which the ordered one is checked against.
     Canonical,
 }
 
-/// What to search for: how deep, whether to prune and in what order.
+/// What to search for: how deep, whether to prune, in what order and how much
+/// to remember.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SearchConfig {
     pub depth: Depth,
     pub pruning: Pruning,
     pub order: MoveOrder,
+    /// The most the transposition table may hold. Like the order, it changes
+    /// the work and never the score or the action. Not used without pruning.
+    pub table: TableSize,
 }
 
 impl SearchConfig {
-    /// Alpha-beta to `depth` completed turns, likely cutoffs first.
+    /// Alpha-beta to `depth` completed turns, likely cutoffs first, with a
+    /// transposition table of the default size.
     pub fn new(depth: Depth) -> Self {
         SearchConfig {
             depth,
             pruning: Pruning::AlphaBeta,
             order: MoveOrder::KillersAndHistory,
+            table: TableSize::default(),
         }
     }
 
@@ -221,6 +242,7 @@ impl SearchConfig {
             depth,
             pruning: Pruning::Off,
             order: MoveOrder::Canonical,
+            table: TableSize::Off,
         }
     }
 }
@@ -247,11 +269,20 @@ pub struct SearchStats {
     /// Positions evaluated because the side to move had no legal action.
     pub no_action_nodes: u64,
     /// Nodes at which alpha-beta left actions unsearched, because they could not
-    /// change the result. Zero without pruning -- and with it, nonzero exactly
-    /// when the search visited fewer positions than the same search without
-    /// (the tree it walks is the unpruned one with subtrees left out, and a cutoff
-    /// at the last action a node tried leaves nothing out, so it is not counted).
+    /// change the result. Zero without pruning. The tree a pruned search walks is
+    /// the unpruned one with subtrees left out, by these cutoffs and by
+    /// `table_hits`, so it is smaller exactly when one of the two is nonzero (a
+    /// cutoff at the last action a node tried leaves nothing out, so it is not
+    /// counted).
     pub cutoffs: u64,
+    /// Positions looked up in the transposition table: those below the root
+    /// with turns left to search.
+    pub table_probes: u64,
+    /// Positions the table answered, so that nothing below them was searched.
+    /// They are counted in `nodes` too.
+    pub table_hits: u64,
+    /// Entries written to the table.
+    pub table_stores: u64,
 }
 
 impl SearchStats {
@@ -266,6 +297,9 @@ impl SearchStats {
             horizon_leaves,
             no_action_nodes,
             cutoffs,
+            table_probes,
+            table_hits,
+            table_stores,
         } = *other;
         self.nodes += nodes;
         self.atomic_actions += atomic_actions;
@@ -274,6 +308,9 @@ impl SearchStats {
         self.horizon_leaves += horizon_leaves;
         self.no_action_nodes += no_action_nodes;
         self.cutoffs += cutoffs;
+        self.table_probes += table_probes;
+        self.table_hits += table_hits;
+        self.table_stores += table_stores;
     }
 }
 
@@ -376,6 +413,11 @@ struct Ply {
 /// A walk reads the clock at one position in this many.
 const CLOCK_INTERVAL: u64 = 64;
 
+/// A number of actions from the root, as a score carries it.
+fn from_root(ply: usize) -> u32 {
+    u32::try_from(ply).expect("a search is nowhere near u32::MAX actions deep")
+}
+
 /// Which budget a walk ran out of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Exhausted {
@@ -383,8 +425,9 @@ pub(crate) enum Exhausted {
     Time,
 }
 
-/// One search's state: the root it is measuring from, what it has counted and
-/// learned, what it may still spend and the per-ply buffers it reuses.
+/// One search's state: the root it is measuring from, what it has counted,
+/// learned and remembered, what it may still spend and the per-ply buffers it
+/// reuses.
 /// [`search`] walks the tree once with it; [`crate::iterative`] once per depth.
 pub(crate) struct Searcher<'e, E: Evaluator + ?Sized> {
     evaluator: &'e E,
@@ -400,6 +443,9 @@ pub(crate) struct Searcher<'e, E: Evaluator + ?Sized> {
     plies: Vec<Ply>,
     /// The cutoffs seen so far, which [`MoveOrder::KillersAndHistory`] orders by.
     memory: Memory,
+    /// Positions searched so far. Its values hold for this searcher's position,
+    /// evaluator and root side, so it is never handed to another search.
+    table: Table,
     /// Positions that may still be visited, by this walk and any after it.
     nodes_left: u64,
     /// When to give up.
@@ -422,6 +468,10 @@ impl<'e, E: Evaluator + ?Sized> Searcher<'e, E> {
         if position.phase() != Phase::Playing {
             return Err(SearchError::NotPlaying(position.phase()));
         }
+        let table = match config.pruning {
+            Pruning::AlphaBeta => config.table,
+            Pruning::Off => TableSize::Off,
+        };
         Ok(Searcher {
             evaluator,
             root_side: position.side_to_move(),
@@ -431,6 +481,7 @@ impl<'e, E: Evaluator + ?Sized> Searcher<'e, E> {
             stats: SearchStats::default(),
             plies: Vec::new(),
             memory: Memory::default(),
+            table: Table::new(table),
             nodes_left: u64::MAX,
             deadline: None,
             root_first: None,
@@ -542,6 +593,21 @@ impl<'e, E: Evaluator + ?Sized> Searcher<'e, E> {
         }
 
         let ply = position.depth() - self.root_depth;
+
+        // Where this node is in the table. The root is not looked up: it has an
+        // action to choose.
+        let place = (ply > 0 && self.table.is_on()).then(|| (position.key(), from_root(ply)));
+        if let Some((key, distance)) = place {
+            self.stats.table_probes += 1;
+            let record = self.table.get(key, distance);
+            if let Some(score) = record.and_then(|found| found.settles(remaining, alpha, beta)) {
+                self.stats.table_hits += 1;
+                return Ok(score);
+            }
+        }
+        // The window as it was given, which says what the result will bound.
+        let (given_alpha, given_beta) = (alpha, beta);
+
         if self.plies.len() <= ply {
             self.plies.resize_with(ply + 1, Ply::default);
         }
@@ -645,6 +711,22 @@ impl<'e, E: Evaluator + ?Sized> Searcher<'e, E> {
                     break;
                 }
             }
+            // A walk that ran out has not finished this node: nothing to say.
+            if let (Some((key, distance)), None) = (place, ran_out) {
+                let bound = if best <= given_alpha {
+                    Bound::Upper
+                } else if best >= given_beta {
+                    Bound::Lower
+                } else {
+                    Bound::Exact
+                };
+                let record = Record {
+                    turns: remaining,
+                    bound,
+                    score: best,
+                };
+                self.stats.table_stores += u64::from(self.table.put(key, distance, record));
+            }
             ran_out.map_or(Ok(best), Err)
         };
 
@@ -671,8 +753,7 @@ impl<'e, E: Evaluator + ?Sized> Searcher<'e, E> {
                  for human players only\")"
             ),
         }
-        let distance = u32::try_from(position.depth() - self.root_depth)
-            .expect("a search is nowhere near u32::MAX actions deep");
+        let distance = from_root(position.depth() - self.root_depth);
         if result.winner == self.root_side {
             Score::win_in(distance)
         } else {
@@ -680,6 +761,9 @@ impl<'e, E: Evaluator + ?Sized> Searcher<'e, E> {
         }
     }
 }
+
+#[cfg(test)]
+mod table_audit;
 
 #[cfg(test)]
 mod tests {
@@ -702,5 +786,7 @@ mod tests {
         assert_eq!(SearchConfig::unpruned(depth).pruning, Pruning::Off);
         assert_eq!(SearchConfig::unpruned(depth).order, MoveOrder::Canonical);
         assert_eq!(SearchConfig::unpruned(depth).depth, depth);
+        assert_eq!(SearchConfig::new(depth).table, TableSize::default());
+        assert_eq!(SearchConfig::unpruned(depth).table, TableSize::Off);
     }
 }

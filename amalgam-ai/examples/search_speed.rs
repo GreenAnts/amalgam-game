@@ -11,17 +11,19 @@
 //! from the `standard` scenario first (two seeded `RandomPlayer`s, seeded `SEED`
 //! and `SEED + 1`; `0` searches the start position itself), and the position
 //! that leaves is searched to `DEPTH` completed turns with `BasicEvaluator`.
-//! `MODE` is `off` to turn pruning off, or `canonical` to prune in the engine's
-//! order without move ordering. With no arguments it runs a fixed corpus of
-//! depth-3 searches from the opening and from playouts of different lengths.
+//! `MODE` is `off` to turn pruning off, `no-table` to search without a
+//! transposition table, or `canonical` to prune in the engine's order with
+//! neither move ordering nor a table (the Gate 3 search). With no arguments it
+//! runs a fixed corpus of depth-3 searches from the opening and from playouts of
+//! different lengths.
 //!
 //! Reading the output:
 //!
 //! * `nodes`, `cutoffs` and `score` describe the tree that was walked and the
 //!   answer it gave. A change meant only to make the *same* search faster must
 //!   leave all three exactly as they were; if one moves, the search changed,
-//!   whatever the time did. A change to move ordering moves the first two and
-//!   must leave the score.
+//!   whatever the time did. A change to move ordering or the table moves the
+//!   first two and must leave the score.
 //! * `time_s` is wall-clock time, and means something only against another
 //!   build timed on the same machine in the same sitting. Alternate the builds
 //!   and keep each one's minimum over several runs: a machine's speed drifts by
@@ -33,7 +35,7 @@
 use std::process::exit;
 use std::time::Instant;
 
-use amalgam_ai::{search, BasicEvaluator, Depth, MoveOrder, SearchConfig};
+use amalgam_ai::{search, BasicEvaluator, Depth, MoveOrder, SearchConfig, TableSize};
 use amalgam_engine::{Board, GameState, Rules, SearchPosition};
 use amalgam_scenarios::load_named;
 use amalgam_sim::{run_match, MatchConfig, MatchOutcome, RandomPlayer};
@@ -53,7 +55,7 @@ struct Spec {
 fn parse(text: &str) -> Result<Spec, String> {
     let fields: Vec<&str> = text.split(':').collect();
     let bad = |what: &str| format!("`{text}`: the {what} is not a number");
-    let usage = || format!("`{text}` is not DEPTH:PLIES:SEED[:off|:canonical]");
+    let usage = || format!("`{text}` is not DEPTH:PLIES:SEED[:off|:no-table|:canonical]");
     let [depth, plies, seed, mode @ ..] = fields.as_slice() else {
         return Err(usage());
     };
@@ -63,8 +65,13 @@ fn parse(text: &str) -> Result<Spec, String> {
     let config = match mode {
         [] => SearchConfig::new(depth),
         ["off"] => SearchConfig::unpruned(depth),
+        ["no-table"] => SearchConfig {
+            table: TableSize::Off,
+            ..SearchConfig::new(depth)
+        },
         ["canonical"] => SearchConfig {
             order: MoveOrder::Canonical,
+            table: TableSize::Off,
             ..SearchConfig::new(depth)
         },
         _ => return Err(usage()),
@@ -132,14 +139,16 @@ fn main() {
 
         let s = result.stats;
         println!(
-            "depth={} plies={} seed={} pruning={:?} order={:?} side={side:?} stage={stage:?} \
-             root_legal={} nodes={} atomic={} turns={} terminal={} horizon={} cutoffs={} \
-             time_s={secs:.3} nodes_per_s={:.0} score={:?}",
+            "depth={} plies={} seed={} pruning={:?} order={:?} table={:?} side={side:?} \
+             stage={stage:?} root_legal={} nodes={} atomic={} turns={} terminal={} horizon={} \
+             cutoffs={} table_probes={} table_hits={} table_stores={} time_s={secs:.3} \
+             nodes_per_s={:.0} score={:?}",
             spec.config.depth.get(),
             spec.plies,
             spec.seed,
             spec.config.pruning,
             spec.config.order,
+            spec.config.table,
             legal.len(),
             s.nodes,
             s.atomic_actions,
@@ -147,6 +156,9 @@ fn main() {
             s.terminal_nodes,
             s.horizon_leaves,
             s.cutoffs,
+            s.table_probes,
+            s.table_hits,
+            s.table_stores,
             s.nodes as f64 / secs.max(1e-9),
             result.score,
         );

@@ -30,9 +30,10 @@
 //!
 //! # Not scoped by ruleset
 //!
-//! A key says nothing about which rules the position is played under. A
-//! table must be scoped by `Rules::id` *alongside* it -- the conceptual key
-//! is `(rules_id, position_identity)` -- and never by the key alone.
+//! A key says nothing about which rules the position is played under. What is
+//! kept by key must therefore either live inside one borrow of a `Rules`, as
+//! the search's transposition table does, or be scoped by the rules alongside
+//! the key -- see `Rules::id` for how far that name can be relied on.
 //!
 //! # How the keys are made
 //!

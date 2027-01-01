@@ -33,7 +33,7 @@ use std::cell::Cell;
 
 use amalgam_ai::{
     search, Depth, Evaluation, Evaluator, MoveOrder, Pruning, Score, ScoreKind, SearchConfig,
-    SearchError, SearchResult, SearchStats,
+    SearchError, SearchResult, SearchStats, TableSize,
 };
 use amalgam_engine::PieceKind::Ruby;
 use amalgam_engine::Side::{Circle, Square};
@@ -54,6 +54,15 @@ fn config(depth: u32, pruning: Pruning) -> SearchConfig {
     SearchConfig {
         pruning,
         ..SearchConfig::new(Depth::new(depth).expect("a depth of at least one turn"))
+    }
+}
+
+/// [`config`] with no transposition table, for a test that says exactly which
+/// positions are visited.
+fn without_table(depth: u32, pruning: Pruning) -> SearchConfig {
+    SearchConfig {
+        table: TableSize::Off,
+        ..config(depth, pruning)
     }
 }
 
@@ -592,14 +601,21 @@ fn the_statistics_add_up_and_the_chosen_action_is_one_the_engine_accepts() {
         }
 
         assert_eq!(plain.stats.cutoffs, 0, "{}", context());
+        assert_eq!(plain.stats.table_probes, 0, "{}", context());
         assert_eq!(pruned.score, plain.score, "{}", context());
         assert_eq!(pruned.best_action, plain.best_action, "{}", context());
         assert!(pruned.stats.nodes <= plain.stats.nodes, "{}", context());
-        // Alpha-beta walks the unpruned tree with subtrees left out, so it is
-        // smaller exactly when it cut something.
+        // A pruned search walks the unpruned tree with subtrees left out, so it
+        // is smaller exactly when it cut something or the table answered.
         assert_eq!(
-            pruned.stats.cutoffs > 0,
+            pruned.stats.cutoffs > 0 || pruned.stats.table_hits > 0,
             pruned.stats.nodes < plain.stats.nodes,
+            "{}",
+            context()
+        );
+        // A position is looked up once, and then answered or searched.
+        assert!(
+            pruned.stats.table_hits + pruned.stats.table_stores <= pruned.stats.table_probes,
             "{}",
             context()
         );
@@ -995,7 +1011,8 @@ fn a_side_with_nothing_to_play_is_valued_where_it_stands() {
     let state = build(&board, &[(0, 0, Ruby, Square)], Circle);
     for depth in 1..=3 {
         for pruning in [Pruning::Off, Pruning::AlphaBeta] {
-            let result = run(&state, &rules, &board, &PieceCount, config(depth, pruning));
+            let settings = without_table(depth, pruning);
+            let result = run(&state, &rules, &board, &PieceCount, settings);
             assert_eq!(result.best_action, None);
             assert_eq!(result.score, points(-10));
             assert_eq!(
@@ -1015,7 +1032,13 @@ fn a_side_with_nothing_to_play_is_valued_where_it_stands() {
     // engine's order; the blockers' steps let the Ruby out and are worth less.
     let stuck = positions::stuck_ruby(&board, Square);
     for pruning in [Pruning::Off, Pruning::AlphaBeta] {
-        let result = run(&stuck, &rules, &board, &PieceCount, config(2, pruning));
+        let result = run(
+            &stuck,
+            &rules,
+            &board,
+            &PieceCount,
+            without_table(2, pruning),
+        );
         assert_eq!(result.score, points(30));
         assert_eq!(result.best_action, Some(step((-4, 0), (-5, -1))));
         // Every Circle node here has one reply or none, so there is nothing for
@@ -1030,6 +1053,7 @@ fn a_side_with_nothing_to_play_is_valued_where_it_stands() {
                 horizon_leaves: 11,
                 no_action_nodes: 8,
                 cutoffs: 0,
+                ..SearchStats::default()
             },
             "{pruning:?}"
         );
@@ -1078,7 +1102,13 @@ fn pruning_cuts_exactly_where_a_trace_by_hand_says_it_does() {
     let (rules, board) = standard();
     let state = positions::recapture(&board);
 
-    let plain = run(&state, &rules, &board, &PieceCount, config(2, Pruning::Off));
+    let plain = run(
+        &state,
+        &rules,
+        &board,
+        &PieceCount,
+        without_table(2, Pruning::Off),
+    );
     assert_eq!(plain.score, points(-10));
     assert_eq!(plain.best_action, Some(step((0, 0), (-1, -1))));
     assert_eq!(
@@ -1091,6 +1121,7 @@ fn pruning_cuts_exactly_where_a_trace_by_hand_says_it_does() {
             horizon_leaves: 83,
             no_action_nodes: 0,
             cutoffs: 0,
+            ..SearchStats::default()
         }
     );
 
@@ -1101,7 +1132,7 @@ fn pruning_cuts_exactly_where_a_trace_by_hand_says_it_does() {
         &PieceCount,
         SearchConfig {
             order: MoveOrder::Canonical,
-            ..config(2, Pruning::AlphaBeta)
+            ..without_table(2, Pruning::AlphaBeta)
         },
     );
     assert_eq!(pruned.score, plain.score);
@@ -1116,6 +1147,7 @@ fn pruning_cuts_exactly_where_a_trace_by_hand_says_it_does() {
             horizon_leaves: 18,
             no_action_nodes: 0,
             cutoffs: 7,
+            ..SearchStats::default()
         }
     );
 }

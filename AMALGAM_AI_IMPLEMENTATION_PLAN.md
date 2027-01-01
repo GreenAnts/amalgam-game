@@ -30,7 +30,7 @@ The goal is not merely to produce a working bot. The goal is to establish a **du
 
 # 2. Relationship to this document and to `AGENTS.md`
 
-This document is sequencing, rationale, and technique recommendation for the AI work. Parts of it have shipped (Gates 0 to 3); those sections carry a status note, and their durable rules now live in `AGENTS.md`. It is not a second architecture document. Where it repeats something `AGENTS.md` already states as law — dependency direction, the `turn::apply_action` mutation funnel, the `position_hash`/`SearchKey` identities and `Rules::id` scoping, engine purity — treat `AGENTS.md` as the source and this document as elaboration on top of it, not a second vote. If the two ever disagree, that is a bug in this document, not a live architectural question, and this document should be corrected to match.
+This document is sequencing, rationale, and technique recommendation for the AI work. Parts of it have shipped (Gates 0 to 4); those sections carry a status note, and their durable rules now live in `AGENTS.md`. It is not a second architecture document. Where it repeats something `AGENTS.md` already states as law — dependency direction, the `turn::apply_action` mutation funnel, the `position_hash`/`SearchKey` identities and `Rules::id` scoping, engine purity — treat `AGENTS.md` as the source and this document as elaboration on top of it, not a second vote. If the two ever disagree, that is a bug in this document, not a live architectural question, and this document should be corrected to match.
 
 Concretely, that means:
 
@@ -543,7 +543,7 @@ Initial ordering can use:
 
 Ordering heuristics must never be required for correctness.
 
-Built so far (Section 25, Stage C): killers and history -- item 4 -- which carry nearly all of the measured gain; the table's move (item 1) matters only once a table exists.
+Built so far (Section 25, Stage C): killers and history -- item 4 -- which carry nearly all of the measured gain; the table's move (item 1) was measured once the table existed and left out (Section 14).
 
 ---
 
@@ -578,6 +578,8 @@ Do not build a sophisticated concurrent cache before single-threaded behavior is
 The table must be an optimization:
 
 > A cache miss may make search slower; it must never make the result incorrect.
+
+**Status: built** (`amalgam-ai/src/table.rs`; its durable rules are in `AGENTS.md`, "amalgam-ai"). It departs from the entry above in storing no `best_action`: on the ordered search, trying the stored move first visited 5% to 7% more positions at depths 4 to 6, and trying it after the killers made no difference. Try it again if ordering changes a great deal. The table lives inside one search, so it is not keyed by ruleset.
 
 ---
 
@@ -1001,9 +1003,9 @@ transposition table
 
 Iterative deepening earns its place as the way to budget time and to try the previous iteration's principal variation first, more than as a speed-up in itself. On a prototype of the ordered search, trying the previous depth's best root action first made the depth-4 search itself visit about a quarter fewer nodes (not counting the depth-3 pass that found it); Stage C says how to keep the root tie-break when doing so. Before the table, settle `Rules::id` uniqueness and verify key coverage of every rules-dependent search value. A terminal score carries its distance from the root of one search, so an entry must store it relative to its node and rebase it when read out (`AGENTS.md`, "amalgam-ai"); stored as it was found, a mate would come back at the wrong distance from a different root. Scores are also in the root's perspective, so a table must be cleared for each search or keyed by the root side. While an independent reference exists, use a table hit only at exactly the depth it was stored for: reusing a deeper entry changes the value, and the reference could then no longer say whether the search is right. Expect little from the table at today's depths, and re-measure when depth or evaluation cost grows.
 
-**Status: iterative deepening, node and time budgets and per-depth diagnostics are built** (`amalgam-ai/src/iterative.rs`); the table is not. Trying the previous depth's best root action first saved a quarter to a third of the depth-4 walk's nodes on the benchmark's four start-of-turn positions, and all four walks together visit no more than one fixed depth-4 search there. Trying the rest of the previous principal variation first as well was measured and left out: at depths 4 and 5 it saved under 1% on five of the six benchmark positions and under 8% on the smallest, because the killer moves already hold that line. Nothing is taken from a depth the budget cuts short; whether that costs strength is a question for match results (Gate 5).
+**Status: built** -- iterative deepening, node and time budgets and per-depth diagnostics (`amalgam-ai/src/iterative.rs`), and the table (Section 14). The table was worth more than the paragraph above expected: against the ordered search without it, it visited 15% fewer positions at depth 4 and 36% fewer at depth 5 (the opening and playouts of the placeholder fixture), and 46% fewer at depth 6 (three positions), where it ran about two and a half times as fast. Trying the previous depth's best root action first saved a quarter to a third of the depth-4 walk's nodes on the benchmark's four start-of-turn positions, and all four walks together visit no more than one fixed depth-4 search there. Trying the rest of the previous principal variation first as well was measured and left out: at depths 4 and 5 it saved under 1% on five of the six benchmark positions and under 8% on the smallest, because the killer moves already hold that line. Nothing is taken from a depth the budget cuts short; whether that costs strength is a question for match results (Gate 5).
 
-Move ordering should keep growing from measured evidence: previous-iteration/PV moves, transposition-table moves, wins/forced defenses, tactical consequences and other features shown to improve cutoffs. Chain length alone is not a strong ordering signal.
+Move ordering should keep growing from measured evidence: previous-iteration/PV moves, wins/forced defenses, tactical consequences and other features shown to improve cutoffs. Chain length alone is not a strong ordering signal.
 
 ## Stage E — Tactical strength (Gate 5 work, where appropriate)
 
@@ -1040,7 +1042,7 @@ Build a benchmark suite.
 
 The project already has ability-focused scenario fixtures (`amalgam-scenarios/scenarios/fire_basic.json`, `fire_portal.json`, `launch.json`, `sap.json`, `swap.json`, `wave.json`) built for engine correctness testing. They are minimal, single-ability positions rather than tactical middlegames, but they are a real starting point and precedent for shape/format — extend this set rather than inventing a parallel fixture format from nothing.
 
-**Status: started.** Gate 3 added seven `tactic_*` fixtures to the same registry and format -- an immediate win, a win that takes two actions of one turn and one that takes three, a forced defense, a capture that loses the piece back, goal progress with nothing to take, and a swap capture -- consumed by `amalgam-ai/tests/tactics.rs`, which says for each whether its result is forced or one of several equivalent best actions. Endgames, transpositions and positions with unusually high branching have no fixture yet; add them when something consumes them (the transposition table is the first consumer of the second), not speculatively.
+**Status: started.** Gate 3 added seven `tactic_*` fixtures to the same registry and format -- an immediate win, a win that takes two actions of one turn and one that takes three, a forced defense, a capture that loses the piece back, goal progress with nothing to take, and a swap capture -- consumed by `amalgam-ai/tests/tactics.rs`, which says for each whether its result is forced or one of several equivalent best actions. Endgames, transpositions and positions with unusually high branching have no fixture yet (the table's tests generate their own positions); add them when something consumes them, not speculatively.
 
 Categories should include:
 
@@ -1110,7 +1112,7 @@ result
 statistics
 ```
 
-so performance changes are reproducible. The `criterion` benches live beside what they measure, and CI's `bench-check` job keeps them compiling. The enumeration and transition half (Task 5) is `amalgam-sim/benches/engine_throughput.rs`: `legal_actions_into` against `legal_actions` at each turn stage, the components of one enumeration, apply/undo against clone-and-apply, and a standing node-count benchmark by apply/undo (`perft/depth_3_from_standard_opening_search_position`), each also through the stamped fast path a search uses (`apply_listed`, Section 22). The search half (Task 12) is `amalgam-ai/benches/search_throughput.rs`, over frozen positions covering all three turn stages: for each, the nodes, cutoffs, branching, allocations, score and chosen action, then the time and nodes per second. A transposition hit rate waits for the table. `amalgam-ai/examples/search_speed.rs` remains the quick manual probe, for any depth or playout position, with or without pruning or move ordering. Profile the *ordered* search as well as the baseline: their shapes differ (Section 22), and a gain in one is not a gain in the other.
+so performance changes are reproducible. The `criterion` benches live beside what they measure, and CI's `bench-check` job keeps them compiling. The enumeration and transition half (Task 5) is `amalgam-sim/benches/engine_throughput.rs`: `legal_actions_into` against `legal_actions` at each turn stage, the components of one enumeration, apply/undo against clone-and-apply, and a standing node-count benchmark by apply/undo (`perft/depth_3_from_standard_opening_search_position`), each also through the stamped fast path a search uses (`apply_listed`, Section 22). The search half (Task 12) is `amalgam-ai/benches/search_throughput.rs`, over frozen positions covering all three turn stages: for each, the nodes, cutoffs, the table's lookups, answers and stores, branching, allocations, score and chosen action, then the time and nodes per second. `amalgam-ai/examples/search_speed.rs` remains the quick manual probe, for any depth or playout position, with or without pruning, move ordering or the table. Profile the *ordered* search as well as the baseline: their shapes differ (Section 22), and a gain in one is not a gain in the other.
 
 ---
 
@@ -1379,7 +1381,7 @@ Must have:
 - diagnostics;
 - benchmark suite.
 
-**Status: started. The benchmark suite (Section 27), move ordering (Section 25, Stage C), iterative deepening, budgets and diagnostics (Stage D) are in, and the engine side is prepared.** The bot is connected to a client, so it can be tried (Section 33, Task 11). The stamped fast path (Section 22) and the dense lookups (Section 23) are in place, and Section 22 has what they measured. Section 25 sets the order of work: ordering (Stage C, done), then iterative deepening and budgets (done) and the table (Stage D). One decision comes before any table: how `Rules::id` uniqueness is enforced.
+**Status: met.** The benchmark suite (Section 27), move ordering (Section 25, Stage C), iterative deepening, budgets, diagnostics (Stage D) and the transposition table (Section 14) are in. The bot is connected to a client, so it can be tried (Section 33, Task 11). The stamped fast path (Section 22) and the dense lookups (Section 23) are in place, and Section 22 has what they measured.
 
 ## Gate 5 — Strength development
 
@@ -1494,7 +1496,7 @@ Add iterative deepening and search budgets (Section 25, Stage D).
 ### Task 15
 Add transposition table.
 
-Before starting: the table key is `(Rules::id, SearchKey)`, and `Rules::id` uniqueness is currently a convention nothing enforces (AGENTS.md, "State identity and replay"). Decide and land the enforcement first.
+**Done.** `amalgam-ai/src/table.rs` (Section 14). `Rules::id` is held to its rules by an engine test (`AGENTS.md`, "State identity and replay").
 
 ### Task 16
 Only now optimize action/state representations based on the observed hot paths.

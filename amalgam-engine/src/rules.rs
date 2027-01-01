@@ -245,18 +245,16 @@ pub struct Rules {
     /// example `"standard-v1"`). `GameState::position_hash()` and a
     /// `SearchKey` are only comparable between states evaluated under
     /// the *same* `Rules` -- this is the other half of that key (see
-    /// "State identity and replay" in AGENTS.md). It intentionally is
-    /// not a hash of every rule field: a plain, manually-bumped
-    /// identifier is enough to establish the concept, and avoids a false
-    /// sense of precision from a fingerprint over structures (like
-    /// closures or fixed-piece maps) that don't have an obviously
-    /// "correct" hash in the first place.
+    /// "State identity and replay" in AGENTS.md). It is a name, bumped by
+    /// hand, which saved games record, and not a hash of the rules.
     ///
-    /// Nothing checks that two different `Rules` values carry different
-    /// ids; that holds today only because `Rules::standard()` is the sole
-    /// instance. Anything that keys a cache on this value (a transposition
-    /// table) inherits that unenforced assumption -- see "State identity and
-    /// replay" in AGENTS.md.
+    /// A test holds each constructor of `Rules` to an id of its own and to
+    /// the rules that id names, so a changed rule fails until it has a new
+    /// id. The fields are public, though: a value changed after it was built
+    /// keeps its id, so an id does not identify every `Rules`. Whatever keeps
+    /// computed results beyond one borrow of a `Rules` has to allow for that.
+    /// The search's transposition table does not need to: it lives inside one
+    /// search, which borrows the rules.
     pub id: &'static str,
     pub pieces: PieceRoster,
     pub setup: SetupRules,
@@ -647,5 +645,228 @@ mod tests {
             rules.validate(),
             Err(RulesError::UnsupportedParallelOffset(2))
         );
+    }
+
+    /// Every rule a `Rules` holds, its id apart, written out in one order. Sets,
+    /// maps and lists are sorted, since the order they are held in is not a
+    /// rule. Each struct is taken apart without `..`, so that a rule added later
+    /// does not compile until it is written out here.
+    fn written_out(rules: &Rules) -> String {
+        fn sorted<T: std::fmt::Debug>(items: impl IntoIterator<Item = T>) -> String {
+            let mut written: Vec<String> =
+                items.into_iter().map(|item| format!("{item:?}")).collect();
+            written.sort();
+            written.join(", ")
+        }
+        fn one(value: impl std::fmt::Debug) -> String {
+            format!("{value:?}")
+        }
+        fn phase(rule: &PhaseRule) -> String {
+            match rule {
+                PhaseRule::None => "None".to_string(),
+                PhaseRule::ThroughAny => "ThroughAny".to_string(),
+                PhaseRule::Through(kinds) => format!("Through({})", sorted(kinds)),
+            }
+        }
+
+        let Rules {
+            id: _,
+            pieces,
+            setup,
+            movement,
+            attack,
+            abilities,
+            win,
+            play_first_side,
+        } = rules;
+        let PieceRoster {
+            gem_kinds,
+            wildcard_kind,
+            goal_kind,
+        } = pieces;
+        let SetupRules {
+            count_per_gem_kind,
+            fixed_pieces,
+            placement_regions,
+            first_side,
+        } = setup;
+        let MovementRules {
+            restricted_to_golden,
+            uses_golden_line_movement,
+            default_phase_rule,
+            phase_rule_overrides,
+            nexus_capable,
+        } = movement;
+        let AttackRules {
+            omni_kinds,
+            reach_only_same_kind,
+        } = attack;
+        let AbilityRules {
+            fire,
+            wave,
+            swap,
+            sap,
+            launch,
+        } = abilities;
+        let RayAbilityRules {
+            eligible_kinds: fire_kinds,
+            amplifier_kind: fire_amplifier,
+            amplifier_must_be_friendly: fire_friendly,
+            range_normal: fire_range,
+            range_amplified: fire_range_amplified,
+            blocked_unless_amplified,
+        } = fire;
+        let AreaAbilityRules {
+            eligible_kinds: wave_kinds,
+            amplifier_kind: wave_amplifier,
+            amplifier_must_be_friendly: wave_friendly,
+            forward_normal,
+            forward_amplified,
+            sideways_normal,
+            sideways_amplified,
+            immune_unless_amplified: wave_immune,
+        } = wave;
+        let SwapAbilityRules { initiator_kinds } = swap;
+        let SegmentAbilityRules {
+            eligible_kinds: sap_kinds,
+            amplifier_kind: sap_amplifier,
+            amplifier_must_be_friendly: sap_friendly,
+            parallel_offset,
+            immune_unless_amplified: sap_immune,
+        } = sap;
+        let LaunchAbilityRules {
+            eligible_kinds: launch_kinds,
+            amplifier_kind: launch_amplifier,
+            amplifier_must_be_friendly: launch_friendly,
+            range_normal: launch_range,
+            range_amplified: launch_range_amplified,
+            golden_restricted_landing_kinds,
+            landing_restriction_exceptions,
+        } = launch;
+        let WinRules {
+            elimination_exempt_kinds,
+        } = win;
+
+        let lines = [
+            ("gem_kinds", sorted(gem_kinds)),
+            ("wildcard_kind", one(wildcard_kind)),
+            ("goal_kind", one(goal_kind)),
+            ("count_per_gem_kind", one(count_per_gem_kind)),
+            (
+                "fixed_pieces",
+                sorted(fixed_pieces.iter().map(|(side, list)| (side, sorted(list)))),
+            ),
+            (
+                "placement_regions",
+                sorted(
+                    placement_regions
+                        .iter()
+                        .map(|(side, set)| (side, sorted(set))),
+                ),
+            ),
+            ("first_side", one(first_side)),
+            ("restricted_to_golden", sorted(restricted_to_golden)),
+            (
+                "uses_golden_line_movement",
+                sorted(uses_golden_line_movement),
+            ),
+            ("default_phase_rule", phase(default_phase_rule)),
+            (
+                "phase_rule_overrides",
+                sorted(
+                    phase_rule_overrides
+                        .iter()
+                        .map(|(kind, rule)| (kind, phase(rule))),
+                ),
+            ),
+            ("nexus_capable", sorted(nexus_capable)),
+            ("omni_kinds", sorted(omni_kinds)),
+            ("reach_only_same_kind", sorted(reach_only_same_kind)),
+            ("fire", sorted(fire_kinds)),
+            (
+                "fire",
+                one((
+                    fire_amplifier,
+                    fire_friendly,
+                    fire_range,
+                    fire_range_amplified,
+                )),
+            ),
+            ("fire", sorted(blocked_unless_amplified)),
+            ("wave", sorted(wave_kinds)),
+            ("wave", one((wave_amplifier, wave_friendly))),
+            ("wave", one((forward_normal, forward_amplified))),
+            ("wave", one((sideways_normal, sideways_amplified))),
+            ("wave", sorted(wave_immune)),
+            ("swap", sorted(initiator_kinds)),
+            ("sap", sorted(sap_kinds)),
+            ("sap", one((sap_amplifier, sap_friendly, parallel_offset))),
+            ("sap", sorted(sap_immune)),
+            ("launch", sorted(launch_kinds)),
+            (
+                "launch",
+                one((
+                    launch_amplifier,
+                    launch_friendly,
+                    launch_range,
+                    launch_range_amplified,
+                )),
+            ),
+            ("launch", sorted(golden_restricted_landing_kinds)),
+            ("launch", sorted(landing_restriction_exceptions)),
+            ("elimination_exempt_kinds", sorted(elimination_exempt_kinds)),
+            ("play_first_side", one(play_first_side)),
+        ];
+        lines
+            .iter()
+            .map(|(name, value)| format!("{name}: {value}\n"))
+            .collect()
+    }
+
+    /// FNV-1a of [`written_out`]: a digest that does not depend on the standard
+    /// library's hasher, so that it can be pinned.
+    fn digest(rules: &Rules) -> u64 {
+        written_out(rules)
+            .bytes()
+            .fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+                (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+            })
+    }
+
+    /// `Rules::id` names one configuration: every constructor of `Rules` has a
+    /// line here, with an id of its own and the rules that id names. Changing a
+    /// rule of the standard game fails this until the change has a new id, which
+    /// saved games record.
+    #[test]
+    fn each_constructor_has_an_id_that_names_exactly_its_rules() {
+        let standard = Rules::standard();
+        assert_eq!(
+            (standard.id, digest(&standard)),
+            ("standard-v1", 0x628d_91ab_3145_7004),
+            "the rules of {} changed: give them a new id and pin its digest; they are now\n{}",
+            standard.id,
+            written_out(&standard)
+        );
+    }
+
+    #[test]
+    fn the_digest_sees_a_changed_rule_and_not_the_order_a_set_is_held_in() {
+        let standard = digest(&Rules::standard());
+        // Every construction holds its sets and maps in an order of its own.
+        for _ in 0..8 {
+            assert_eq!(digest(&Rules::standard()), standard);
+        }
+        for change in [
+            (|rules: &mut Rules| rules.abilities.fire.range_normal += 1) as fn(&mut Rules),
+            |rules| rules.abilities.launch.amplifier_must_be_friendly ^= true,
+            |rules| {
+                rules.movement.restricted_to_golden.clear();
+            },
+            |rules| rules.play_first_side = rules.play_first_side.opposite(),
+        ] {
+            let mut rules = Rules::standard();
+            change(&mut rules);
+            assert_ne!(digest(&rules), standard, "{}", written_out(&rules));
+        }
     }
 }

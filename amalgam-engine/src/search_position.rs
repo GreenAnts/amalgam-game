@@ -53,7 +53,7 @@
 //!    stage and moved coordinates, and once the game is over the winner --
 //!    and nothing else: not history, not the shared turn counter. It is *not*
 //!    `GameState::position_hash`, the frozen replay identity, and it is not
-//!    scoped by ruleset: a table pairs it with `rules().id`. It is maintained
+//!    scoped by ruleset (see the `identity` module). It is maintained
 //!    incrementally at the same door every piece change already passes
 //!    through, so no change to the board can skip it, and
 //!    [`recompute_key`](SearchPosition::recompute_key) computes it from
@@ -647,7 +647,7 @@ impl<'r> SearchPosition<'r> {
     /// otherwise (up to the collisions any 64-bit hash allows). See
     /// [`SearchKey`] for what is in it and what is not.
     ///
-    /// Not scoped by ruleset: pair it with `rules().id`. Cheap to read -- the
+    /// Not scoped by ruleset: see the `identity` module. Cheap to read -- the
     /// piece part is maintained as pieces change and the turn context is a
     /// handful of mixes -- so it can be asked for at every node.
     pub fn key(&self) -> SearchKey {

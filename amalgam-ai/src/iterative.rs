@@ -12,6 +12,11 @@
 //! therefore gives the action and score of `search` to depth `d`**, and the
 //! tests hold it to that.
 //!
+//! The walks use one transposition table, but nothing a walk stored answers a
+//! node of the next: a position is stored with the turns that were left there,
+//! and one turn deeper the same number is left only where the other side is to
+//! move, which is a different position.
+//!
 //! # Budgets
 //!
 //! A walk that runs out is abandoned, with every action it applied undone, and

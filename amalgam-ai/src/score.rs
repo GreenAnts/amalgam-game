@@ -133,6 +133,9 @@ impl Score {
     /// See [`Score::NEG_INFINITY`].
     pub(crate) const INFINITY: Score = Score(i32::MAX);
 
+    /// An even position's score: what an empty table slot holds.
+    pub(crate) const ZERO: Score = Score(0);
+
     /// The bound just under this score, for a window that has to let an equal
     /// value through as exact. Like the open bounds, it is only ever a bound.
     pub(crate) fn just_below(self) -> Score {
@@ -162,6 +165,30 @@ impl Score {
             Self::MAX_DISTANCE
         );
         distance as i32
+    }
+
+    /// This score of a position `ply` atomic actions from the root, restated as
+    /// the position itself would give it: a result's distance counted from
+    /// there. An evaluation is the same from anywhere.
+    ///
+    /// The position must not be a finished game, so that any result is still
+    /// ahead of it; if it is not, this panics.
+    pub(crate) fn to_node(self, ply: u32) -> Score {
+        match self.kind() {
+            ScoreKind::Heuristic(_) => self,
+            ScoreKind::Win { in_actions } => Score::win_in(in_actions.saturating_sub(ply)),
+            ScoreKind::Loss { in_actions } => Score::loss_in(in_actions.saturating_sub(ply)),
+        }
+    }
+
+    /// The reverse of [`Score::to_node`]: a position's own score, read `ply`
+    /// atomic actions from the root.
+    pub(crate) fn to_root(self, ply: u32) -> Score {
+        match self.kind() {
+            ScoreKind::Heuristic(_) => self,
+            ScoreKind::Win { in_actions } => Score::win_in(in_actions + ply),
+            ScoreKind::Loss { in_actions } => Score::loss_in(in_actions + ply),
+        }
     }
 
     /// Take the score apart. Panics on the open-window bounds, which are not
@@ -331,6 +358,31 @@ mod tests {
         ] {
             assert!(Score::NEG_INFINITY < score && score < Score::INFINITY);
         }
+    }
+
+    #[test]
+    fn a_result_is_restated_from_a_position_and_read_back_from_any_distance() {
+        // A win 9 actions from the root, seen by a position 5 actions along,
+        // is 4 actions from it, and 7 from a root 3 actions before it.
+        for (here, there) in [
+            (Score::win_in(9), Score::win_in(4)),
+            (Score::loss_in(9), Score::loss_in(4)),
+        ] {
+            assert_eq!(here.to_node(5), there);
+            assert_eq!(there.to_root(5), here);
+            assert_eq!(here.to_node(5).to_root(5), here);
+        }
+        assert_eq!(Score::win_in(9).to_node(5).to_root(3), Score::win_in(7));
+        assert_eq!(Score::loss_in(9).to_node(5).to_root(3), Score::loss_in(7));
+        let evaluation = Score::from(Evaluation::clamped(-30));
+        assert_eq!(evaluation.to_node(5), evaluation);
+        assert_eq!(evaluation.to_root(5), evaluation);
+    }
+
+    #[test]
+    #[should_panic(expected = "distance must be in")]
+    fn a_result_no_further_off_than_the_position_is_refused() {
+        let _ = Score::win_in(3).to_node(3);
     }
 
     #[test]
