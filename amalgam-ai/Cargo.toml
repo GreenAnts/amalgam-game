@@ -26,6 +26,11 @@ amalgam-sim = { path = "../amalgam-sim" }
 # the comment in amalgam-sim/Cargo.toml.
 criterion = "0.5"
 
+# The strength harness. `test` so that `cargo test` runs the tests inside it.
+[[example]]
+name = "strength"
+test = true
+
 [[bench]]
 name = "search_throughput"
 harness = false
