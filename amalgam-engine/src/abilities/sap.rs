@@ -1,11 +1,11 @@
-use crate::abilities::{eligible_pairs, is_amplified, is_eliminable_enemy, is_pair_relevant};
+use crate::abilities::{is_amplified, is_eliminable_enemy, relevant_after, SidePieces};
 use crate::board::Board;
 use crate::coord::Coord;
 use crate::mutation::MutationRecorder;
 use crate::piece::{Piece, PieceKind, Side};
 use crate::rules::{Rules, SegmentAbilityRules};
 use crate::state::GameState;
-use std::collections::HashSet;
+use std::ops::ControlFlow;
 
 /// One available sap: activating `pair` eliminates every piece listed in
 /// `targets` at once.
@@ -30,11 +30,9 @@ impl SapOption {
     /// not stored on `SapOption`, which `legal_actions` builds for every
     /// aligned pair at every node of a search.
     pub fn area(&self, rules: &Rules, board: &Board) -> Vec<Coord> {
-        let segment = points_between(self.pair.0, self.pair.1);
         let mut covered: Vec<Coord> = Vec::new();
         for_each_area_coord(
             self.pair,
-            &segment,
             self.amplified,
             rules.abilities.sap.parallel_offset,
             |coord| {
@@ -59,80 +57,145 @@ pub fn sap_options(
     side: Side,
     moved: Option<Coord>,
 ) -> Vec<SapOption> {
+    let mine = SidePieces::of(state, side);
+    sap_options_after(state, rules, board, &mine, moved.as_slice())
+}
+
+/// [`sap_options`] for all of `moved` at once -- a sap is offered, once, if
+/// any of them makes it relevant -- reading pieces already listed.
+pub(crate) fn sap_options_after(
+    state: &GameState,
+    rules: &Rules,
+    board: &Board,
+    mine: &SidePieces,
+    moved: &[Coord],
+) -> Vec<SapOption> {
     let cfg = &rules.abilities.sap;
-    let pairs = eligible_pairs(state, side, &cfg.eligible_kinds, Coord::is_aligned_with);
-
     let mut options = Vec::new();
-    for (a, b) in pairs {
-        let segment = points_between(a, b);
-
-        let relevant = is_pair_relevant(moved, a, b)
-            || moved_amplifier_on_segment(state, moved, cfg.amplifier_kind, &segment);
-        if !relevant {
-            continue;
+    let _ = try_for_each_shot(state, cfg, mine, moved, |pair, amplified| {
+        let targets = area_targets(state, board, mine.side(), pair, amplified, cfg);
+        if !targets.is_empty() {
+            options.push(SapOption {
+                pair,
+                amplified,
+                targets,
+            });
         }
-
-        if let Some(opt) = sap_option(state, board, side, (a, b), &segment, cfg) {
-            options.push(opt);
-        }
-    }
+        ControlFlow::Continue(())
+    });
     options
 }
 
-/// True if the piece that just moved this turn landed somewhere on
-/// `segment` and is of `amplifier_kind`. (Whether that also amplifies is
-/// decided separately by `is_amplified`, using `amplifier_must_be_friendly`
-/// -- this only decides whether the ability is *offered* at all.)
-fn moved_amplifier_on_segment(
+/// Whether [`sap_options_after`] would list anything, without building a
+/// target list.
+pub(crate) fn has_sap_option(
     state: &GameState,
-    moved: Option<Coord>,
-    amplifier_kind: PieceKind,
-    segment: &[Coord],
+    rules: &Rules,
+    board: &Board,
+    mine: &SidePieces,
+    moved: &[Coord],
 ) -> bool {
-    let landed_at = match moved {
-        Some(m) => m,
-        None => return false,
-    };
-    if !segment.contains(&landed_at) {
-        return false;
-    }
-    match state.piece_at(landed_at) {
-        Some(p) => p.kind == amplifier_kind,
-        None => false,
-    }
+    let cfg = &rules.abilities.sap;
+    try_for_each_shot(state, cfg, mine, moved, |pair, amplified| {
+        let mut hit = false;
+        for_each_target(state, board, mine.side(), pair, amplified, cfg, |_| {
+            hit = true
+        });
+        if hit {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    })
+    .is_break()
 }
 
-fn sap_option(
+/// Calls `visit` with every relevant pair and whether its sap is amplified,
+/// until it breaks. A pair is an option only if that sap would eliminate
+/// something.
+fn try_for_each_shot(
+    state: &GameState,
+    cfg: &SegmentAbilityRules,
+    mine: &SidePieces,
+    moved: &[Coord],
+    mut visit: impl FnMut((Coord, Coord), bool) -> ControlFlow<()>,
+) -> ControlFlow<()> {
+    mine.try_for_each_pair(&cfg.eligible_kinds, Coord::is_aligned_with, |a, b| {
+        let relevant = relevant_after(moved, |m| {
+            m == a || m == b || moved_amplifier_on_segment(state, m, cfg.amplifier_kind, a, b)
+        });
+        if !relevant {
+            return ControlFlow::Continue(());
+        }
+
+        // Amplification is determined by scanning the whole segment first,
+        // independent of target collection: an enemy Void on the segment is
+        // still a valid target, it just never sets `amplified`, per
+        // `amplifier_must_be_friendly`.
+        let amplified = points_between(a, b).any(|pt| {
+            is_amplified(
+                state,
+                mine.side(),
+                pt,
+                cfg.amplifier_kind,
+                cfg.amplifier_must_be_friendly,
+            )
+        });
+        visit((a, b), amplified)
+    })
+}
+
+/// True if the piece that just moved to `moved` landed somewhere on the
+/// segment between `a` and `b` and is of `amplifier_kind`. (Whether that also
+/// amplifies is decided separately by `is_amplified`, using
+/// `amplifier_must_be_friendly` -- this only decides whether the ability is
+/// *offered* at all.)
+fn moved_amplifier_on_segment(
+    state: &GameState,
+    moved: Coord,
+    amplifier_kind: PieceKind,
+    a: Coord,
+    b: Coord,
+) -> bool {
+    points_between(a, b).any(|pt| pt == moved)
+        && state
+            .piece_at(moved)
+            .is_some_and(|piece| piece.kind == amplifier_kind)
+}
+
+/// The enemies a sap between `pair` eliminates, in the order its region is
+/// walked.
+fn area_targets(
     state: &GameState,
     board: &Board,
     side: Side,
     pair: (Coord, Coord),
-    segment: &[Coord],
+    amplified: bool,
     cfg: &SegmentAbilityRules,
-) -> Option<SapOption> {
-    // Amplification is determined by scanning the whole segment first,
-    // independent of target collection: an enemy Void on the segment is
-    // still a valid target below, it just never sets `amplified`, per
-    // `amplifier_must_be_friendly`.
-    let mut amplified = false;
-    for &pt in segment {
-        if is_amplified(
-            state,
-            side,
-            pt,
-            cfg.amplifier_kind,
-            cfg.amplifier_must_be_friendly,
-        ) {
-            amplified = true;
-            break;
-        }
-    }
-
-    // A coordinate can be walked twice (see `for_each_area_coord`); it is
-    // listed, and so eliminated, once.
-    let mut seen: HashSet<Coord> = HashSet::new();
+) -> Vec<Coord> {
     let mut targets = Vec::new();
-    for_each_area_coord(pair, segment, amplified, cfg.parallel_offset, |coord| {
+    for_each_target(state, board, side, pair, amplified, cfg, |coord| {
+        // A coordinate can be walked twice (see `for_each_area_coord`); it is
+        // listed, and so eliminated, once.
+        if !targets.contains(&coord) {
+            targets.push(coord);
+        }
+    });
+    targets
+}
+
+/// Calls `visit` with each enemy that sap would eliminate, in the order its
+/// region is walked.
+fn for_each_target(
+    state: &GameState,
+    board: &Board,
+    side: Side,
+    pair: (Coord, Coord),
+    amplified: bool,
+    cfg: &SegmentAbilityRules,
+    mut visit: impl FnMut(Coord),
+) {
+    for_each_area_coord(pair, amplified, cfg.parallel_offset, |coord| {
         if is_eliminable_enemy(
             state,
             board,
@@ -140,29 +203,18 @@ fn sap_option(
             coord,
             amplified,
             &cfg.immune_unless_amplified,
-        ) && seen.insert(coord)
-        {
-            targets.push(coord);
+        ) {
+            visit(coord);
         }
     });
-
-    if targets.is_empty() {
-        None
-    } else {
-        Some(SapOption {
-            pair,
-            amplified,
-            targets,
-        })
-    }
 }
 
 /// Calls `visit` with every coordinate of the region a sap between `pair`
 /// sweeps, in a fixed order -- the one place that region is defined: first
-/// the `segment` strictly between the pair, then, when `amplified`, the
+/// the segment strictly between the pair, then, when `amplified`, the
 /// lines `parallel_offset` to either side of it.
 ///
-/// The order is part of the notation contract: `sap_option` lists its
+/// The order is part of the notation contract: `area_targets` lists its
 /// eliminations in it, and a notation record's elimination list is compared
 /// in order. Coordinates are not filtered to the board here (the walk needs
 /// no board), and one can be visited twice -- on a diagonal, neighbouring
@@ -170,71 +222,62 @@ fn sap_option(
 /// the first visit.
 fn for_each_area_coord(
     pair: (Coord, Coord),
-    segment: &[Coord],
     amplified: bool,
     parallel_offset: i32,
     mut visit: impl FnMut(Coord),
 ) {
-    for &pt in segment {
+    for pt in points_between(pair.0, pair.1) {
         visit(pt);
     }
     if amplified {
-        for pt in parallel_line_candidates(pair.0, pair.1, parallel_offset) {
-            visit(pt);
-        }
+        for_each_parallel_coord(pair.0, pair.1, parallel_offset, visit);
     }
 }
 
 /// Coordinates strictly between `a` and `b` along their shared line (`a`
 /// and `b` must be aligned -- same row, column, or diagonal, at any
-/// distance). Excludes both endpoints.
-fn points_between(a: Coord, b: Coord) -> Vec<Coord> {
+/// distance), from `a` toward `b`. Excludes both endpoints.
+fn points_between(a: Coord, b: Coord) -> impl Iterator<Item = Coord> {
     let dx = b.x - a.x;
     let dy = b.y - a.y;
     let step_x = dx.signum();
     let step_y = dy.signum();
     let distance = dx.abs().max(dy.abs());
 
-    let mut points = Vec::new();
-    for i in 1..distance {
-        points.push(Coord::new(a.x + i * step_x, a.y + i * step_y));
-    }
-    points
+    (1..distance).map(move |i| Coord::new(a.x + i * step_x, a.y + i * step_y))
 }
 
-/// Coordinates `offset` to either side of the line from `a` to `b`: for
-/// an orthogonal (vertical/horizontal) line, simply `offset` over from
-/// every main-line point; for a diagonal line, `offset` perpendicular
-/// from every main-line point, plus two extra interpolated coordinates
-/// per side per point to cover the diagonal grid spacing (this
-/// interpolation is only verified correct for `offset == 1`, the only
-/// value the reference implementation ever uses).
-fn parallel_line_candidates(a: Coord, b: Coord, offset: i32) -> Vec<Coord> {
+/// Calls `visit` with the coordinates `offset` to either side of the line from
+/// `a` to `b`: for an orthogonal (vertical/horizontal) line, simply `offset`
+/// over from every main-line point; for a diagonal line, `offset`
+/// perpendicular from every main-line point, plus two extra interpolated
+/// coordinates per side per point to cover the diagonal grid spacing (this
+/// interpolation is only verified correct for `offset == 1`, the only value
+/// the reference implementation ever uses).
+fn for_each_parallel_coord(a: Coord, b: Coord, offset: i32, mut visit: impl FnMut(Coord)) {
     let dx = b.x - a.x;
     let dy = b.y - a.y;
     let dir = (dx.signum(), dy.signum());
     let is_diagonal = dx != 0 && dy != 0;
     let perp = (-dir.1, dir.0);
 
-    let mut candidates = Vec::new();
     for pt in points_between(a, b) {
         let p1 = Coord::new(pt.x + perp.0 * offset, pt.y + perp.1 * offset);
         let p2 = Coord::new(pt.x - perp.0 * offset, pt.y - perp.1 * offset);
-        candidates.push(p1);
-        candidates.push(p2);
+        visit(p1);
+        visit(p2);
 
         if is_diagonal {
             if (p1.x - pt.x).abs() == offset {
-                candidates.push(Coord::new(p1.x, pt.y));
-                candidates.push(Coord::new(pt.x, p1.y));
+                visit(Coord::new(p1.x, pt.y));
+                visit(Coord::new(pt.x, p1.y));
             }
             if (p2.x - pt.x).abs() == offset {
-                candidates.push(Coord::new(p2.x, pt.y));
-                candidates.push(Coord::new(pt.x, p2.y));
+                visit(Coord::new(p2.x, pt.y));
+                visit(Coord::new(pt.x, p2.y));
             }
         }
     }
-    candidates
 }
 
 /// Apply a sap: remove every piece in `option.targets`, each removal
@@ -261,6 +304,7 @@ mod tests {
     use crate::piece::Piece;
     use crate::rules::Rules;
     use crate::test_support::{random_position, Rng};
+    use std::collections::HashSet;
 
     fn empty_state() -> GameState {
         GameState::from_position(&Board::standard(), std::iter::empty(), Side::Square)
@@ -498,7 +542,8 @@ mod tests {
                         area.iter().copied().filter(|&c| eliminable(c)).collect();
                     assert_eq!(option.targets, expected, "{context}");
 
-                    let segment = points_between(option.pair.0, option.pair.1);
+                    let segment: Vec<Coord> =
+                        points_between(option.pair.0, option.pair.1).collect();
                     checked += 1;
                     amplified += usize::from(option.amplified);
                     if option.pair.0.x != option.pair.1.x && option.pair.0.y != option.pair.1.y {

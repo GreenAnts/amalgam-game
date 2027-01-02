@@ -1,11 +1,12 @@
-use crate::abilities::{direction_between, eligible_pairs, is_amplified, is_pair_relevant};
+use crate::abilities::{direction_between, is_amplified, relevant_after, SidePieces};
 use crate::attack::resolve_attack;
 use crate::board::Board;
 use crate::coord::Coord;
 use crate::mutation::MutationRecorder;
 use crate::piece::{Piece, PieceKind, Side};
-use crate::rules::{LaunchAbilityRules, Rules};
+use crate::rules::{set_has, LaunchAbilityRules, Rules};
 use crate::state::GameState;
+use std::ops::ControlFlow;
 
 /// One available launch: the piece currently at `launched_from` (which
 /// may belong to *either* side) can be sent to any coordinate in
@@ -22,8 +23,8 @@ pub struct LaunchOption {
 /// Every launch available to `side` right now, given what (if anything)
 /// moved this turn. Relevance differs slightly from the other three
 /// abilities: it's also triggered by the to-be-launched piece itself
-/// having just moved into place (see `abilities::is_pair_relevant` for
-/// the shared "pair member moved" half of this check).
+/// having just moved into place (see `abilities::relevant_after` for
+/// what the four abilities share).
 pub fn launch_options(
     state: &GameState,
     rules: &Rules,
@@ -31,156 +32,163 @@ pub fn launch_options(
     side: Side,
     moved: Option<Coord>,
 ) -> Vec<LaunchOption> {
+    let mine = SidePieces::of(state, side);
+    launch_options_after(state, rules, board, &mine, moved.as_slice())
+}
+
+/// [`launch_options`] for all of `moved` at once -- a launch is offered, once,
+/// if any of them makes it relevant -- reading pieces already listed.
+pub(crate) fn launch_options_after(
+    state: &GameState,
+    rules: &Rules,
+    board: &Board,
+    mine: &SidePieces,
+    moved: &[Coord],
+) -> Vec<LaunchOption> {
     let cfg = &rules.abilities.launch;
-    let pairs = eligible_pairs(state, side, &cfg.eligible_kinds, Coord::is_adjacent);
-
     let mut options = Vec::new();
-    for (j1, j2) in pairs {
-        let dir = direction_between(j1, j2);
-        let reverse = (-dir.0, -dir.1);
-        let base_relevant = is_pair_relevant(moved, j1, j2)
-            || moved_void_adjacent_to_either(state, moved, cfg.amplifier_kind, j1, j2);
-
-        // Forward: the piece just beyond j2 (continuing away from j1)
-        // launches, searching for targets starting from j1 and flying in
-        // `reverse` (back through the pair and out past j1).
-        let forward_launch_piece = j2.step(dir);
-        if state.piece_at(forward_launch_piece).is_some() {
-            let relevant = base_relevant || moved == Some(forward_launch_piece);
-            if relevant {
-                if let Some(opt) = launch_option(
-                    state,
-                    board,
-                    side,
-                    (j1, j2),
-                    forward_launch_piece,
-                    j1,
-                    reverse,
-                    cfg,
-                ) {
-                    options.push(opt);
-                }
-            }
+    let _ = try_for_each_shot(state, cfg, mine, moved, |shot| {
+        let amplified = shot.is_amplified(state, mine.side(), cfg);
+        let mut targets = Vec::new();
+        let _ = try_for_each_target(state, board, mine.side(), &shot, amplified, cfg, |target| {
+            targets.push(target);
+            ControlFlow::Continue(())
+        });
+        if !targets.is_empty() {
+            options.push(LaunchOption {
+                pair: shot.pair,
+                launched_from: shot.launched_from,
+                direction: shot.direction,
+                amplified,
+                targets,
+            });
         }
-
-        // Backward: the piece just beyond j1 (continuing away from j2)
-        // launches, searching from j2, flying in `dir`.
-        let backward_launch_piece = j1.step(reverse);
-        if state.piece_at(backward_launch_piece).is_some() {
-            let relevant = base_relevant || moved == Some(backward_launch_piece);
-            if relevant {
-                if let Some(opt) = launch_option(
-                    state,
-                    board,
-                    side,
-                    (j1, j2),
-                    backward_launch_piece,
-                    j2,
-                    dir,
-                    cfg,
-                ) {
-                    options.push(opt);
-                }
-            }
-        }
-    }
+        ControlFlow::Continue(())
+    });
     options
 }
 
-fn moved_void_adjacent_to_either(
+/// Whether [`launch_options_after`] would list anything. It stops at the first
+/// place anything can be launched to.
+pub(crate) fn has_launch_option(
     state: &GameState,
-    moved: Option<Coord>,
+    rules: &Rules,
+    board: &Board,
+    mine: &SidePieces,
+    moved: &[Coord],
+) -> bool {
+    let cfg = &rules.abilities.launch;
+    try_for_each_shot(state, cfg, mine, moved, |shot| {
+        let amplified = shot.is_amplified(state, mine.side(), cfg);
+        try_for_each_target(state, board, mine.side(), &shot, amplified, cfg, |_| {
+            ControlFlow::Break(())
+        })
+    })
+    .is_break()
+}
+
+/// One end of a relevant pair with a piece waiting beyond the other. It is an
+/// option only if that piece has somewhere to land.
+struct Shot {
+    pair: (Coord, Coord),
+    launched_from: Coord,
+    launched_kind: PieceKind,
+    /// The member of `pair` the flight is measured from.
+    search_start: Coord,
+    direction: (i32, i32),
+}
+
+impl Shot {
+    fn is_amplified(&self, state: &GameState, side: Side, cfg: &LaunchAbilityRules) -> bool {
+        is_amplified(
+            state,
+            side,
+            self.search_start.step(self.direction),
+            cfg.amplifier_kind,
+            cfg.amplifier_must_be_friendly,
+        )
+    }
+}
+
+/// Calls `visit` with each launch a relevant pair has a piece for, until it
+/// breaks.
+fn try_for_each_shot(
+    state: &GameState,
+    cfg: &LaunchAbilityRules,
+    mine: &SidePieces,
+    moved: &[Coord],
+    mut visit: impl FnMut(Shot) -> ControlFlow<()>,
+) -> ControlFlow<()> {
+    mine.try_for_each_pair(&cfg.eligible_kinds, Coord::is_adjacent, |j1, j2| {
+        let dir = direction_between(j1, j2);
+        let reverse = (-dir.0, -dir.1);
+        let base_relevant = relevant_after(moved, |m| {
+            m == j1 || m == j2 || is_void_adjacent_to_either(state, m, cfg.amplifier_kind, j1, j2)
+        });
+
+        // Forward: the piece just beyond j2 (continuing away from j1)
+        // launches, searching for targets starting from j1 and flying in
+        // `reverse` (back through the pair and out past j1). Backward: the
+        // piece just beyond j1 launches, searching from j2, flying in `dir`.
+        for (launched_from, search_start, direction) in
+            [(j2.step(dir), j1, reverse), (j1.step(reverse), j2, dir)]
+        {
+            let Some(launched) = state.piece_at(launched_from) else {
+                continue;
+            };
+            if base_relevant || moved.contains(&launched_from) {
+                visit(Shot {
+                    pair: (j1, j2),
+                    launched_from,
+                    launched_kind: launched.kind,
+                    search_start,
+                    direction,
+                })?;
+            }
+        }
+        ControlFlow::Continue(())
+    })
+}
+
+fn is_void_adjacent_to_either(
+    state: &GameState,
+    moved: Coord,
     amplifier_kind: PieceKind,
     j1: Coord,
     j2: Coord,
 ) -> bool {
-    let landed_at = match moved {
-        Some(m) => m,
-        None => return false,
-    };
-    if !(landed_at.is_adjacent(j1) || landed_at.is_adjacent(j2)) {
-        return false;
-    }
-    match state.piece_at(landed_at) {
-        Some(p) => p.kind == amplifier_kind,
-        None => false,
-    }
+    (moved.is_adjacent(j1) || moved.is_adjacent(j2))
+        && state
+            .piece_at(moved)
+            .is_some_and(|piece| piece.kind == amplifier_kind)
 }
 
-#[allow(clippy::too_many_arguments)] // internal helper: threads the same shared ability context (state/board/side/rules/cfg) every sibling ability function does
-fn launch_option(
+/// Calls `visit` with every coordinate `shot`'s piece could be launched to,
+/// nearest first, until it breaks, searching outward from `shot.search_start`
+/// in `shot.direction`: unlike a ray-based ability, this does *not* stop at
+/// the first obstacle -- every coordinate within range is checked
+/// independently, so a launch can leap over intermediate pieces and offer
+/// several discrete landing spots along one direction.
+fn try_for_each_target(
     state: &GameState,
     board: &Board,
     side: Side,
-    pair: (Coord, Coord),
-    launched_from: Coord,
-    search_start: Coord,
-    dir: (i32, i32),
-    cfg: &LaunchAbilityRules,
-) -> Option<LaunchOption> {
-    let launched_kind = state.piece_at(launched_from)?.kind;
-
-    let amp_square = search_start.step(dir);
-    let amplified = is_amplified(
-        state,
-        side,
-        amp_square,
-        cfg.amplifier_kind,
-        cfg.amplifier_must_be_friendly,
-    );
-
-    let targets = launch_targets(
-        state,
-        board,
-        side,
-        search_start,
-        dir,
-        amplified,
-        launched_kind,
-        cfg,
-    );
-
-    if targets.is_empty() {
-        None
-    } else {
-        Some(LaunchOption {
-            pair,
-            launched_from,
-            direction: dir,
-            amplified,
-            targets,
-        })
-    }
-}
-
-/// Every coordinate a piece of `launched_kind` could be launched to,
-/// searching outward from `start` in `dir`: unlike a ray-based ability,
-/// this does *not* stop at the first obstacle -- every coordinate within
-/// range is checked independently, so a launch can leap over
-/// intermediate pieces and offer several discrete landing spots along one
-/// direction.
-#[allow(clippy::too_many_arguments)] // see launch_option above
-fn launch_targets(
-    state: &GameState,
-    board: &Board,
-    side: Side,
-    start: Coord,
-    dir: (i32, i32),
+    shot: &Shot,
     amplified: bool,
-    launched_kind: PieceKind,
     cfg: &LaunchAbilityRules,
-) -> Vec<Coord> {
+    mut visit: impl FnMut(Coord) -> ControlFlow<()>,
+) -> ControlFlow<()> {
     let range = if amplified {
         cfg.range_amplified
     } else {
         cfg.range_normal
     };
-    let launched_is_restricted = cfg.golden_restricted_landing_kinds.contains(&launched_kind);
+    let launched_kind = shot.launched_kind;
+    let launched_is_restricted = set_has(&cfg.golden_restricted_landing_kinds, launched_kind);
 
-    let mut targets = Vec::new();
-    let mut current = start;
+    let mut current = shot.search_start;
     for _ in 0..range {
-        current = current.step(dir);
+        current = current.step(shot.direction);
         if !board.is_on_board(current) {
             break;
         }
@@ -188,29 +196,25 @@ fn launch_targets(
             continue;
         }
 
-        match state.piece_at(current) {
-            Some(occupant) => {
-                if occupant.side == side {
-                    continue; // cannot land on a friendly piece
-                }
-                let occupant_is_restricted =
-                    cfg.golden_restricted_landing_kinds.contains(&occupant.kind);
-                if launched_is_restricted != occupant_is_restricted
-                    && !cfg
-                        .landing_restriction_exceptions
-                        .contains(&(launched_kind, occupant.kind))
-                {
-                    continue; // launched piece and occupant must match on this restriction,
-                              // unless this exact (launched, occupant) pair is exempted
-                }
-                targets.push(current);
+        if let Some(occupant) = state.piece_at(current) {
+            if occupant.side == side {
+                continue; // cannot land on a friendly piece
             }
-            None => {
-                targets.push(current);
+            let occupant_is_restricted =
+                set_has(&cfg.golden_restricted_landing_kinds, occupant.kind);
+            if launched_is_restricted != occupant_is_restricted
+                && !set_has(
+                    &cfg.landing_restriction_exceptions,
+                    (launched_kind, occupant.kind),
+                )
+            {
+                continue; // launched piece and occupant must match on this restriction,
+                          // unless this exact (launched, occupant) pair is exempted
             }
         }
+        visit(current)?;
     }
-    targets
+    ControlFlow::Continue(())
 }
 
 /// The outcome of a launch: whatever was eliminated by landing directly

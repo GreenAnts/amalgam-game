@@ -30,17 +30,17 @@ pub enum TurnStage {
 }
 
 /// Per-turn state needed to gate which actions are legal right now and
-/// which ability options are relevant (see `abilities::is_pair_relevant`
-/// and friends). Reset every time a turn ends. A game that ends by a win
-/// does not end its final turn, so a finished game keeps the context of
-/// the action that won it.
+/// which ability options are relevant (see `abilities::relevant_after`).
+/// Reset every time a turn ends. A game that ends by a win does not end its
+/// final turn, so a finished game keeps the context of the action that won
+/// it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TurnContext {
     pub stage: TurnStage,
     /// Coordinate(s) that changed this turn, for ability-relevance
     /// checks. Empty at `TurnStage::Start`; one entry after a Move or
     /// Launch; two after a Swap (since a swap changes two coordinates at
-    /// once -- see `turn::combined_fire_options` and its siblings).
+    /// once -- see `abilities::relevant_after`).
     pub moved: Vec<Coord>,
 }
 

@@ -3,6 +3,27 @@ use crate::coord::Coord;
 use crate::piece::{PieceKind, Side};
 use std::collections::{HashMap, HashSet};
 
+/// Whether `set` holds `value`, found by comparing the members rather than by
+/// hashing `value`.
+///
+/// For the sets a `Rules` carries, which hold a few kinds at most and are asked
+/// about for every piece and many a square: hashing with the standard
+/// library's default hasher cost several times what comparing does (plan
+/// Section 22). The answer is `set.contains(&value)`'s. Nothing is compiled out
+/// of a `Rules` ahead of time, because its fields are public and can change.
+#[inline]
+pub(crate) fn set_has<T: Copy + PartialEq>(set: &HashSet<T>, value: T) -> bool {
+    set.iter().any(|&member| member == value)
+}
+
+/// `map.get(&key)`, found the way [`set_has`] finds a member, for the same
+/// reason and the maps of the same size.
+#[inline]
+fn map_get<K: Copy + PartialEq, V>(map: &HashMap<K, V>, key: K) -> Option<&V> {
+    map.iter()
+        .find_map(|(&candidate, value)| (candidate == key).then_some(value))
+}
+
 /// Which piece kinds play which special roles, independent of numbers or
 /// geometry.
 ///
@@ -93,10 +114,13 @@ pub struct MovementRules {
 
 impl MovementRules {
     pub fn phase_rule_for(&self, kind: PieceKind) -> PhaseRule {
-        self.phase_rule_overrides
-            .get(&kind)
-            .cloned()
-            .unwrap_or_else(|| self.default_phase_rule.clone())
+        self.phase_rule(kind).clone()
+    }
+
+    /// [`phase_rule_for`](Self::phase_rule_for) without the copy. Movement asks
+    /// for every piece it lists, and copying a `Through` rule copies its set.
+    pub(crate) fn phase_rule(&self, kind: PieceKind) -> &PhaseRule {
+        map_get(&self.phase_rule_overrides, kind).unwrap_or(&self.default_phase_rule)
     }
 }
 
@@ -178,7 +202,7 @@ pub struct SegmentAbilityRules {
     pub amplifier_must_be_friendly: bool,
     /// How far the two parallel lines sit from the main segment when
     /// amplified. Currently 1 -- the diagonal-case interpolation in
-    /// `sap::parallel_line_candidates` is only verified correct for this
+    /// `sap::for_each_parallel_coord` is only verified correct for this
     /// value, since the reference implementation never uses another.
     pub parallel_offset: i32,
     /// Kinds immune on the main segment unless amplified. Currently
@@ -411,7 +435,7 @@ impl Rules {
     /// separately, so there is exactly one place the two goal coordinates
     /// are ever written down.
     pub fn goal_coord(&self, side: Side) -> Option<Coord> {
-        let opponent_pieces = self.setup.fixed_pieces.get(&side.opposite())?;
+        let opponent_pieces = map_get(&self.setup.fixed_pieces, side.opposite())?;
         for &(coord, kind) in opponent_pieces {
             if kind == self.pieces.wildcard_kind {
                 return Some(coord);
@@ -536,7 +560,7 @@ pub enum RulesError {
     /// duplicates.
     WildcardCountWrong { side: Side, count: usize },
     /// `abilities.sap.parallel_offset` is not `1` -- the diagonal-case
-    /// interpolation in `sap::parallel_line_candidates` is only verified
+    /// interpolation in `sap::for_each_parallel_coord` is only verified
     /// correct for that value (see the field's own doc comment).
     UnsupportedParallelOffset(i32),
 }

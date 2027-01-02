@@ -1,16 +1,12 @@
 # Next: the bot
 
-Updated 2027-01-01.
+Updated 2027-01-02.
 
 **First milestone (owner):** a bot that plays reasonably well. The route: connect the bot so it can be tried, make it search faster (Gate 4), then make it judge positions better (Gate 5).
 
-**Now:** Gates 1 to 4 are in: the search state, listed moves, and an alpha-beta search with move ordering, a transposition table and iterative deepening under node and time budgets, still with a placeholder evaluator. `:bot [DEPTH | TIME]` plays it from the CLI and the GUI's terminal (`amalgam-cli/src/driver.rs`); a time such as `5s` is for each action. In a release build, depth 4 takes about a tenth of a second per action and depth 5 about a second. The search benchmark is `cargo bench -p amalgam-ai --bench search_throughput` (about two and a half minutes); add `-- --save-baseline before` ahead of a change and `-- --baseline before` after it. Build both sides in this one tree: a second git worktree sharing `target/` made cargo reuse the other tree's build.
+**Now:** Gates 1 to 4 are in: the search state, listed moves, and an alpha-beta search with move ordering, a transposition table and iterative deepening under node and time budgets, still with a placeholder evaluator. `:bot [DEPTH | TIME]` plays it from the CLI and the GUI's terminal (`amalgam-cli/src/driver.rs`); a time such as `5s` is for each action. In a release build on a chat sandbox, depth 4 takes under a tenth of a second per action and depth 5 about half a second. The search benchmark is `cargo bench -p amalgam-ai --bench search_throughput` (about two and a half minutes); add `-- --save-baseline before` ahead of a change and `-- --baseline before` after it. Build both sides in this one tree: a second git worktree sharing `target/` made cargo reuse the other tree's build.
 
 Do the tasks in order. Each is meant to fit one session. Numbers are kept when a task is finished and removed, so that references to them still hold.
-
-## 6. Profile again and take engine speed-ups
-
-Plan Section 22. Profile the search as the bot runs it (`SearchConfig::new`), which has far more interior nodes than the old one: the benchmark counts about 11 to 22 heap allocations per node.
 
 ## 7. Strength (Gate 5), to be split into sessions when reached
 
@@ -23,8 +19,9 @@ The strategy track now has a match runner with varied openings (`arena` in `amal
 
 ## Optional
 
-- A second pair of eyes on the engine's speed-up code (the stamped fast path in `action_list.rs`, the `PieceMap` window and the `Board` grid). It has had no independent review.
+- A second pair of eyes on the engine's speed-up code (the stamped fast path in `action_list.rs`, the `PieceMap` window, the `Board` grid and the yes-or-no ability queries). It has had no independent review.
 - Keeping the table from one of the bot's actions to the next within a turn. Those searches count turns from the same point and share a root side, so stored values would carry over, which they never do between the walks of one search. Unmeasured. It needs the rules and evaluator held fixed (`amalgam-ai/src/table.rs`).
+- More speed, if a profile says it is worth it: plan Section 22 lists what the last one left. The easiest are in `order.rs` (the history table's `HashMap` and the walk for each killer, about 2% of instructions each).
 
 ## Waiting on the owner (do not decide these)
 

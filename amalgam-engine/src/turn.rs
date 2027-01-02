@@ -1,13 +1,16 @@
-use crate::abilities::fire::{apply_fire, fire_options, FireOption};
-use crate::abilities::launch::{apply_launch, launch_options, LaunchOption};
-use crate::abilities::sap::{apply_sap, sap_options, SapOption};
-use crate::abilities::swap::{apply_swap, swap_options, SwapOption};
-use crate::abilities::wave::{apply_wave, wave_options, WaveOption};
+use crate::abilities::fire::{apply_fire, fire_options_after, has_fire_option, FireOption};
+use crate::abilities::launch::{
+    apply_launch, has_launch_option, launch_options_after, LaunchOption,
+};
+use crate::abilities::sap::{apply_sap, has_sap_option, sap_options_after, SapOption};
+use crate::abilities::swap::{apply_swap, swap_options, swap_options_among, SwapOption};
+use crate::abilities::wave::{apply_wave, has_wave_option, wave_options_after, WaveOption};
+use crate::abilities::SidePieces;
 use crate::attack::resolve_attack;
 use crate::board::Board;
 use crate::coord::Coord;
 use crate::history::{HistoryAction, HistoryEntry};
-use crate::movement::legal_destinations;
+use crate::movement::{legal_destinations, legal_destinations_into};
 use crate::mutation::MutationRecorder;
 use crate::piece::{Piece, Side};
 use crate::rules::Rules;
@@ -362,7 +365,7 @@ fn apply_launch_action<R: MutationRecorder, const VERIFY: bool>(
         return Err(TurnError::LaunchAlreadyUsedThisTurn);
     }
     confirm::<VERIFY>(
-        || combined_launch_options(state, rules, board, side, &state.turn.moved).contains(option),
+        || available_launches(state, rules, board, side).contains(option),
         TurnError::OptionNotCurrentlyAvailable,
     )?;
 
@@ -402,7 +405,7 @@ fn apply_fire_action<R: MutationRecorder, const VERIFY: bool>(
     rec: &mut R,
 ) -> Result<ActionOutcome, TurnError> {
     confirm::<VERIFY>(
-        || combined_fire_options(state, rules, board, side, &state.turn.moved).contains(option),
+        || available_fires(state, rules, board, side).contains(option),
         TurnError::OptionNotCurrentlyAvailable,
     )?;
     let eliminated = match apply_fire(state, option, rec) {
@@ -432,7 +435,7 @@ fn apply_wave_action<R: MutationRecorder, const VERIFY: bool>(
     rec: &mut R,
 ) -> Result<ActionOutcome, TurnError> {
     confirm::<VERIFY>(
-        || combined_wave_options(state, rules, board, side, &state.turn.moved).contains(option),
+        || available_waves(state, rules, board, side).contains(option),
         TurnError::OptionNotCurrentlyAvailable,
     )?;
     let eliminated = apply_wave(state, option, rec);
@@ -454,7 +457,7 @@ fn apply_sap_action<R: MutationRecorder, const VERIFY: bool>(
     rec: &mut R,
 ) -> Result<ActionOutcome, TurnError> {
     confirm::<VERIFY>(
-        || combined_sap_options(state, rules, board, side, &state.turn.moved).contains(option),
+        || available_saps(state, rules, board, side).contains(option),
         TurnError::OptionNotCurrentlyAvailable,
     )?;
     let eliminated = apply_sap(state, option, rec);
@@ -528,114 +531,17 @@ fn end_turn(state: &mut GameState, rules: &Rules) {
     state.turn = Default::default();
 }
 
+/// Whether `side` has an ability it could follow up with, given what has moved
+/// this turn. Asked after every move, swap and launch, to end the turn if not,
+/// so it stops at the first option instead of listing them all.
 fn any_ability_available(state: &GameState, rules: &Rules, board: &Board, side: Side) -> bool {
-    let moved = state.turn.moved.clone();
-    if state.turn.stage != TurnStage::PostLaunch
-        && !combined_launch_options(state, rules, board, side, &moved).is_empty()
-    {
-        return true;
-    }
-    !combined_fire_options(state, rules, board, side, &moved).is_empty()
-        || !combined_wave_options(state, rules, board, side, &moved).is_empty()
-        || !combined_sap_options(state, rules, board, side, &moved).is_empty()
-}
-
-// --- combined_* helpers ---------------------------------------------
-//
-// A swap changes two coordinates at once, but each ability's relevance
-// check only reasons about one "what just moved" coordinate at a time.
-// These helpers check every coordinate that changed this turn and take
-// the union. That's provably equivalent to the reference implementation's
-// behavior today: a Portal -- which is what one of a swap's two changed
-// coordinates always ends up holding -- can never itself satisfy any of
-// these four abilities' relevance conditions (none of their eligible
-// kinds include Portal, and a Portal is never a Void), so only the other
-// changed coordinate can ever matter in practice. Checking both stays
-// correct even if that stops being true under a future rule change,
-// rather than silently depending on it.
-
-fn combined_fire_options(
-    state: &GameState,
-    rules: &Rules,
-    board: &Board,
-    side: Side,
-    moved: &[Coord],
-) -> Vec<FireOption> {
-    if moved.is_empty() {
-        return fire_options(state, rules, board, side, None);
-    }
-    let mut combined = Vec::new();
-    for &m in moved {
-        for opt in fire_options(state, rules, board, side, Some(m)) {
-            if !combined.contains(&opt) {
-                combined.push(opt);
-            }
-        }
-    }
-    combined
-}
-
-fn combined_wave_options(
-    state: &GameState,
-    rules: &Rules,
-    board: &Board,
-    side: Side,
-    moved: &[Coord],
-) -> Vec<WaveOption> {
-    if moved.is_empty() {
-        return wave_options(state, rules, board, side, None);
-    }
-    let mut combined = Vec::new();
-    for &m in moved {
-        for opt in wave_options(state, rules, board, side, Some(m)) {
-            if !combined.contains(&opt) {
-                combined.push(opt);
-            }
-        }
-    }
-    combined
-}
-
-fn combined_sap_options(
-    state: &GameState,
-    rules: &Rules,
-    board: &Board,
-    side: Side,
-    moved: &[Coord],
-) -> Vec<SapOption> {
-    if moved.is_empty() {
-        return sap_options(state, rules, board, side, None);
-    }
-    let mut combined = Vec::new();
-    for &m in moved {
-        for opt in sap_options(state, rules, board, side, Some(m)) {
-            if !combined.contains(&opt) {
-                combined.push(opt);
-            }
-        }
-    }
-    combined
-}
-
-fn combined_launch_options(
-    state: &GameState,
-    rules: &Rules,
-    board: &Board,
-    side: Side,
-    moved: &[Coord],
-) -> Vec<LaunchOption> {
-    if moved.is_empty() {
-        return launch_options(state, rules, board, side, None);
-    }
-    let mut combined = Vec::new();
-    for &m in moved {
-        for opt in launch_options(state, rules, board, side, Some(m)) {
-            if !combined.contains(&opt) {
-                combined.push(opt);
-            }
-        }
-    }
-    combined
+    let mine = SidePieces::of(state, side);
+    let moved = &state.turn.moved;
+    (state.turn.stage != TurnStage::PostLaunch
+        && has_launch_option(state, rules, board, &mine, moved))
+        || has_fire_option(state, rules, board, &mine, moved)
+        || has_wave_option(state, rules, board, &mine, moved)
+        || has_sap_option(state, rules, board, &mine, moved)
 }
 
 // --- public "what's available right now" queries ---------------------
@@ -690,47 +596,60 @@ pub(crate) fn legal_actions_core(
         return;
     }
 
-    for (from, to) in available_moves(state, rules, board, side) {
-        out.push(Action::Move { from, to });
+    // Listed once for every kind of action below.
+    let mine = SidePieces::of(state, side);
+    let stage = state.turn.stage;
+    let moved = &state.turn.moved;
+
+    // Kind by kind in `Action`'s order, and in order within each kind, so that
+    // the sort at the end has only to check the list.
+    if stage == TurnStage::Start {
+        for_each_move(state, rules, board, &mine, |from, to| {
+            out.push(Action::Move { from, to });
+        });
+        out.extend(
+            swap_options_among(rules, board, &mine)
+                .into_iter()
+                .map(Action::Swap),
+        );
     }
 
-    for option in available_swaps(state, rules, board, side) {
-        out.push(Action::Swap(option));
-    }
-
-    for option in available_fires(state, rules, board, side) {
-        out.push(Action::Fire(option));
-    }
-
-    for option in available_waves(state, rules, board, side) {
-        out.push(Action::Wave(option));
-    }
-
-    for option in available_saps(state, rules, board, side) {
-        out.push(Action::Sap(option));
-    }
-
-    for option in available_launches(state, rules, board, side) {
-        for target in option.targets.iter().copied() {
-            out.push(Action::Launch {
+    if stage != TurnStage::PostLaunch {
+        let mut launches = launch_options_after(state, rules, board, &mine, moved);
+        launches.sort_unstable();
+        for option in launches {
+            let first = out.len();
+            out.extend(option.targets.iter().map(|&target| Action::Launch {
                 option: option.clone(),
                 target,
-            });
+            }));
+            // An option lists its targets nearest first, which need not be
+            // coordinate order.
+            out[first..].sort_unstable();
         }
     }
 
-    if state.turn.stage != TurnStage::Start {
+    let mut fires = fire_options_after(state, rules, board, &mine, moved);
+    fires.sort_unstable();
+    out.extend(fires.into_iter().map(Action::Fire));
+
+    let mut waves = wave_options_after(state, rules, board, &mine, moved);
+    waves.sort_unstable();
+    out.extend(waves.into_iter().map(Action::Wave));
+
+    let mut saps = sap_options_after(state, rules, board, &mine, moved);
+    saps.sort_unstable();
+    out.extend(saps.into_iter().map(Action::Sap));
+
+    if stage != TurnStage::Start {
         out.push(Action::EndTurn);
     }
 
-    // `available_moves`/`available_swaps`/etc. walk `state.pieces`, a
-    // HashMap, so their raw output order depends on Rust's per-instance
-    // randomized hasher rather than anything about the position itself --
-    // the same position can otherwise yield a different-looking action
-    // list on every call. `Action` derives `Ord` precisely so this sort is
-    // possible; sorting here makes this function's output reproducible
-    // across runs, which replay verification and self-play tooling can
-    // both rely on without each having to re-sort defensively.
+    // The canonical order is this sort's, whatever order the list was built in.
+    // Nothing here may depend on the order `state.pieces`, a HashMap, is walked
+    // in: it follows Rust's per-instance randomized hasher rather than anything
+    // about the position itself, and replay verification and self-play tooling
+    // both rely on a reproducible list.
     //
     // Unstable is safe: `Action`'s `Ord` is derived field by field, so two
     // actions compare equal only if they are identical, and the order among
@@ -739,6 +658,25 @@ pub(crate) fn legal_actions_core(
     // allocate scratch space, and a buffer meant to be reused should not pick
     // up an allocation per call from its own sort.
     out.sort_unstable();
+}
+
+/// Calls `visit` with every move of `mine`'s pieces, ascending: the pieces in
+/// coordinate order and each one's destinations in order.
+fn for_each_move(
+    state: &GameState,
+    rules: &Rules,
+    board: &Board,
+    mine: &SidePieces,
+    mut visit: impl FnMut(Coord, Coord),
+) {
+    // One buffer for all the pieces.
+    let mut destinations = Vec::with_capacity(32);
+    for (from, _) in mine.iter() {
+        legal_destinations_into(state, rules, board, from, &mut destinations);
+        for &to in &destinations {
+            visit(from, to);
+        }
+    }
 }
 
 pub fn available_moves(
@@ -750,18 +688,11 @@ pub fn available_moves(
     if state.turn.stage != TurnStage::Start {
         return Vec::new();
     }
+    let mine = SidePieces::of(state, side);
     let mut moves = Vec::new();
-    for (&from, &piece) in state.pieces.iter() {
-        if piece.side != side {
-            continue;
-        }
-        for to in legal_destinations(state, rules, board, from) {
-            moves.push((from, to));
-        }
-    }
-    // `state.pieces` is a HashMap, so unsorted output order depends on the
-    // process's randomized hasher rather than the position itself.
-    moves.sort_unstable();
+    for_each_move(state, rules, board, &mine, |from, to| {
+        moves.push((from, to))
+    });
     moves
 }
 
@@ -788,7 +719,8 @@ pub fn available_launches(
     if state.turn.stage == TurnStage::PostLaunch {
         return Vec::new();
     }
-    let mut options = combined_launch_options(state, rules, board, side, &state.turn.moved);
+    let mine = SidePieces::of(state, side);
+    let mut options = launch_options_after(state, rules, board, &mine, &state.turn.moved);
     options.sort_unstable();
     options
 }
@@ -799,7 +731,8 @@ pub fn available_fires(
     board: &Board,
     side: Side,
 ) -> Vec<FireOption> {
-    let mut options = combined_fire_options(state, rules, board, side, &state.turn.moved);
+    let mine = SidePieces::of(state, side);
+    let mut options = fire_options_after(state, rules, board, &mine, &state.turn.moved);
     options.sort_unstable();
     options
 }
@@ -810,7 +743,8 @@ pub fn available_waves(
     board: &Board,
     side: Side,
 ) -> Vec<WaveOption> {
-    let mut options = combined_wave_options(state, rules, board, side, &state.turn.moved);
+    let mine = SidePieces::of(state, side);
+    let mut options = wave_options_after(state, rules, board, &mine, &state.turn.moved);
     options.sort_unstable();
     options
 }
@@ -821,7 +755,11 @@ pub fn available_saps(
     board: &Board,
     side: Side,
 ) -> Vec<SapOption> {
-    let mut options = combined_sap_options(state, rules, board, side, &state.turn.moved);
+    let mine = SidePieces::of(state, side);
+    let mut options = sap_options_after(state, rules, board, &mine, &state.turn.moved);
     options.sort_unstable();
     options
 }
+
+#[cfg(test)]
+mod ability_query_tests;

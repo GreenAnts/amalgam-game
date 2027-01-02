@@ -82,7 +82,15 @@ impl Role {
             Role::GoalPiece
         } else if kind == rules.pieces.wildcard_kind {
             Role::Wildcard
-        } else if rules.win.elimination_exempt_kinds.contains(&kind) {
+        } else if rules
+            .win
+            .elimination_exempt_kinds
+            .iter()
+            .any(|&exempt| exempt == kind)
+        {
+            // Found by looking through the set, which holds a kind or so,
+            // rather than by hashing `kind`: this is asked of nearly every
+            // piece at every leaf (plan Section 22).
             Role::Exempt
         } else {
             Role::Standard

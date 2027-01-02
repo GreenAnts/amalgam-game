@@ -1,7 +1,7 @@
 use crate::board::Board;
 use crate::coord::{Coord, DIRECTIONS};
 use crate::piece::PieceKind;
-use crate::rules::{PhaseRule, Rules};
+use crate::rules::{set_has, PhaseRule, Rules};
 use crate::state::GameState;
 use std::collections::HashSet;
 
@@ -21,42 +21,52 @@ pub fn legal_destinations(
     board: &Board,
     from: Coord,
 ) -> HashSet<Coord> {
+    let mut found = Vec::new();
+    legal_destinations_into(state, rules, board, from, &mut found);
+    found.into_iter().collect()
+}
+
+/// The one implementation of [`legal_destinations`]: replace what `out` holds
+/// with the destinations, ascending and each once. Move enumeration keeps one
+/// buffer for every piece, where a set per piece was a large part of a
+/// search's time (plan Section 22).
+pub(crate) fn legal_destinations_into(
+    state: &GameState,
+    rules: &Rules,
+    board: &Board,
+    from: Coord,
+    out: &mut Vec<Coord>,
+) {
+    out.clear();
     let piece = match state.piece_at(from) {
         Some(p) => *p,
-        None => return HashSet::new(),
+        None => return,
     };
 
-    let golden_restricted = rules.movement.restricted_to_golden.contains(&piece.kind);
-    let mut destinations = HashSet::new();
+    let golden_restricted = set_has(&rules.movement.restricted_to_golden, piece.kind);
+    let mut offer = |to: Coord| {
+        if is_legal_landing(state, board, to, golden_restricted) {
+            out.push(to);
+        }
+    };
 
     // Plain adjacency.
     for &dir in DIRECTIONS.iter() {
-        let to = from.step(dir);
-        if is_legal_landing(state, board, to, golden_restricted) {
-            destinations.insert(to);
-        }
+        offer(from.step(dir));
     }
 
     // Golden-line jump.
-    if rules
-        .movement
-        .uses_golden_line_movement
-        .contains(&piece.kind)
-    {
+    if set_has(&rules.movement.uses_golden_line_movement, piece.kind) {
         for &to in board.golden_line_neighbors(from) {
-            if is_legal_landing(state, board, to, golden_restricted) {
-                destinations.insert(to);
-            }
+            offer(to);
         }
     }
 
     // Phase moves: one attempt per direction.
-    let phase_rule = rules.movement.phase_rule_for(piece.kind);
+    let phase_rule = rules.movement.phase_rule(piece.kind);
     for &dir in DIRECTIONS.iter() {
-        if let Some(landing) = phase_move_landing(state, from, dir, &phase_rule) {
-            if is_legal_landing(state, board, landing, golden_restricted) {
-                destinations.insert(landing);
-            }
+        if let Some(landing) = phase_move_landing(state, from, dir, phase_rule) {
+            offer(landing);
         }
     }
 
@@ -64,16 +74,15 @@ pub fn legal_destinations(
     for nexus_coord in nexus_positions(state, rules, from) {
         for &dir in DIRECTIONS.iter() {
             let to = nexus_coord.step(dir);
-            if to == from {
-                continue;
-            }
-            if is_legal_landing(state, board, to, golden_restricted) {
-                destinations.insert(to);
+            if to != from {
+                offer(to);
             }
         }
     }
 
-    destinations
+    // More than one kind of movement can reach a square.
+    out.sort_unstable();
+    out.dedup();
 }
 
 /// True if `from` currently has a legal destination at `to`.
@@ -143,7 +152,7 @@ fn can_phase_through(rule: &PhaseRule, occupant_kind: PieceKind) -> bool {
     match rule {
         PhaseRule::None => false,
         PhaseRule::ThroughAny => true,
-        PhaseRule::Through(kinds) => kinds.contains(&occupant_kind),
+        PhaseRule::Through(kinds) => set_has(kinds, occupant_kind),
     }
 }
 
@@ -157,8 +166,13 @@ fn can_phase_through(rule: &PhaseRule, occupant_kind: PieceKind) -> bool {
 /// the comparison is on full piece identity (kind *and* side), so two
 /// pieces of the same kind but opposite sides do form a nexus, and neither
 /// nexus piece needs to belong to whoever owns the piece at `from`.
-fn nexus_positions(state: &GameState, rules: &Rules, from: Coord) -> HashSet<Coord> {
-    let mut positions = HashSet::new();
+///
+/// Each coordinate comes out once. Both members of a pair lie within two steps
+/// of `from` on each axis, so a bit apiece for the 5 by 5 block around it
+/// holds the set.
+fn nexus_positions(state: &GameState, rules: &Rules, from: Coord) -> impl Iterator<Item = Coord> {
+    let bit = |coord: Coord| 1u32 << ((coord.y - from.y + 2) * 5 + (coord.x - from.x + 2));
+    let mut found = 0u32;
 
     for &dir1 in DIRECTIONS.iter() {
         let first_coord = from.step(dir1);
@@ -166,7 +180,7 @@ fn nexus_positions(state: &GameState, rules: &Rules, from: Coord) -> HashSet<Coo
             Some(p) => *p,
             None => continue,
         };
-        if !rules.movement.nexus_capable.contains(&first_piece.kind) {
+        if !set_has(&rules.movement.nexus_capable, first_piece.kind) {
             continue;
         }
 
@@ -179,17 +193,23 @@ fn nexus_positions(state: &GameState, rules: &Rules, from: Coord) -> HashSet<Coo
                 Some(p) => *p,
                 None => continue,
             };
-            if !rules.movement.nexus_capable.contains(&second_piece.kind) {
+            if !set_has(&rules.movement.nexus_capable, second_piece.kind) {
                 continue;
             }
             if first_piece == second_piece {
                 continue;
             }
 
-            positions.insert(first_coord);
-            positions.insert(second_coord);
+            found |= bit(first_coord) | bit(second_coord);
         }
     }
 
-    positions
+    std::iter::from_fn(move || {
+        if found == 0 {
+            return None;
+        }
+        let index = found.trailing_zeros() as i32;
+        found &= found - 1;
+        Some(from.offset(index % 5 - 2, index / 5 - 2))
+    })
 }

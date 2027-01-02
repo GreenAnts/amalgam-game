@@ -1,5 +1,5 @@
 use crate::piece::Side;
-use crate::rules::Rules;
+use crate::rules::{set_has, Rules};
 use crate::state::GameState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,7 +41,7 @@ pub fn check_win(state: &GameState, rules: &Rules) -> Option<WinResult> {
     let mut square_has_non_exempt = false;
     let mut circle_has_non_exempt = false;
     for piece in state.pieces.values() {
-        if rules.win.elimination_exempt_kinds.contains(&piece.kind) {
+        if set_has(&rules.win.elimination_exempt_kinds, piece.kind) {
             continue;
         }
         match piece.side {

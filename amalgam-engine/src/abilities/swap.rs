@@ -1,9 +1,10 @@
+use crate::abilities::SidePieces;
 use crate::attack::resolve_attack;
 use crate::board::Board;
 use crate::coord::Coord;
 use crate::mutation::MutationRecorder;
 use crate::piece::{Piece, Side};
-use crate::rules::Rules;
+use crate::rules::{set_has, Rules};
 use crate::state::GameState;
 
 /// One available swap: `initiator` (a piece of a kind in
@@ -28,25 +29,26 @@ pub fn swap_options(
     board: &Board,
     side: Side,
 ) -> Vec<SwapOption> {
+    swap_options_among(rules, board, &SidePieces::of(state, side))
+}
+
+/// [`swap_options`] from pieces already listed, in ascending order.
+pub(crate) fn swap_options_among(
+    rules: &Rules,
+    board: &Board,
+    mine: &SidePieces,
+) -> Vec<SwapOption> {
     let cfg = &rules.abilities.swap;
 
-    let mut initiators = Vec::new();
-    let mut partners = Vec::new();
-    for (&coord, &piece) in state.pieces.iter() {
-        if piece.side != side {
+    let mut options = Vec::new();
+    for (initiator, kind) in mine.iter() {
+        if !set_has(&cfg.initiator_kinds, kind) {
             continue;
         }
-        if cfg.initiator_kinds.contains(&piece.kind) {
-            initiators.push(coord);
-        } else if board.is_golden(coord) {
-            partners.push(coord);
-        }
-    }
-
-    let mut options = Vec::new();
-    for &initiator in &initiators {
-        for &partner in &partners {
-            options.push(SwapOption { initiator, partner });
+        for (partner, kind) in mine.iter() {
+            if !set_has(&cfg.initiator_kinds, kind) && board.is_golden(partner) {
+                options.push(SwapOption { initiator, partner });
+            }
         }
     }
     options

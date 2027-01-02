@@ -1,6 +1,6 @@
 use crate::abilities::{
-    direction_between, eligible_pairs, is_amplified, is_eliminable_enemy, is_pair_relevant,
-    moved_piece_of_kind_at,
+    direction_between, is_amplified, is_eliminable_enemy, moved_piece_of_kind_at, relevant_after,
+    SidePieces,
 };
 use crate::board::Board;
 use crate::coord::Coord;
@@ -8,6 +8,7 @@ use crate::mutation::MutationRecorder;
 use crate::piece::{Piece, Side};
 use crate::rules::{AreaAbilityRules, Rules};
 use crate::state::GameState;
+use std::ops::ControlFlow;
 
 /// One available wave: firing `pair` in `direction` eliminates every
 /// piece listed in `targets` at once.
@@ -73,63 +74,108 @@ pub fn wave_options(
     side: Side,
     moved: Option<Coord>,
 ) -> Vec<WaveOption> {
-    let cfg = &rules.abilities.wave;
-    let pairs = eligible_pairs(state, side, &cfg.eligible_kinds, Coord::is_adjacent);
+    let mine = SidePieces::of(state, side);
+    wave_options_after(state, rules, board, &mine, moved.as_slice())
+}
 
+/// [`wave_options`] for all of `moved` at once -- a wave is offered, once, if
+/// any of them makes it relevant -- reading pieces already listed.
+pub(crate) fn wave_options_after(
+    state: &GameState,
+    rules: &Rules,
+    board: &Board,
+    mine: &SidePieces,
+    moved: &[Coord],
+) -> Vec<WaveOption> {
+    let cfg = &rules.abilities.wave;
     let mut options = Vec::new();
-    for (a, b) in pairs {
+    let _ = try_for_each_shot(state, cfg, mine, moved, |shot| {
+        let targets = area_targets(state, board, mine.side(), &shot, cfg);
+        if !targets.is_empty() {
+            options.push(WaveOption {
+                pair: shot.pair,
+                direction: shot.direction,
+                amplified: shot.amplified,
+                targets,
+            });
+        }
+        ControlFlow::Continue(())
+    });
+    options
+}
+
+/// Whether [`wave_options_after`] would list anything, without building a
+/// target list.
+pub(crate) fn has_wave_option(
+    state: &GameState,
+    rules: &Rules,
+    board: &Board,
+    mine: &SidePieces,
+    moved: &[Coord],
+) -> bool {
+    let cfg = &rules.abilities.wave;
+    try_for_each_shot(state, cfg, mine, moved, |shot| {
+        let mut hit = false;
+        for_each_target(state, board, mine.side(), &shot, cfg, |_| hit = true);
+        if hit {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    })
+    .is_break()
+}
+
+/// One end of a relevant pair, ready to fire. It is an option only if its fan
+/// holds something to eliminate.
+struct Shot {
+    pair: (Coord, Coord),
+    fire_from: Coord,
+    direction: (i32, i32),
+    amplified: bool,
+}
+
+/// Calls `visit` with both ends of every relevant pair, until it breaks.
+fn try_for_each_shot(
+    state: &GameState,
+    cfg: &AreaAbilityRules,
+    mine: &SidePieces,
+    moved: &[Coord],
+    mut visit: impl FnMut(Shot) -> ControlFlow<()>,
+) -> ControlFlow<()> {
+    mine.try_for_each_pair(&cfg.eligible_kinds, Coord::is_adjacent, |a, b| {
         let dir = direction_between(a, b);
         let reverse = (-dir.0, -dir.1);
         let amp_forward = b.step(dir);
         let amp_backward = a.step(reverse);
 
-        let relevant = is_pair_relevant(moved, a, b)
-            || moved_piece_of_kind_at(state, moved, cfg.amplifier_kind, amp_forward)
-            || moved_piece_of_kind_at(state, moved, cfg.amplifier_kind, amp_backward);
+        let relevant = relevant_after(moved, |m| {
+            m == a
+                || m == b
+                || moved_piece_of_kind_at(state, m, cfg.amplifier_kind, amp_forward)
+                || moved_piece_of_kind_at(state, m, cfg.amplifier_kind, amp_backward)
+        });
         if !relevant {
-            continue;
+            return ControlFlow::Continue(());
         }
 
-        if let Some(opt) = area_option(state, board, side, (a, b), b, dir, cfg) {
-            options.push(opt);
+        for (fire_from, direction) in [(b, dir), (a, reverse)] {
+            let amplified = is_amplified(
+                state,
+                mine.side(),
+                fire_from.step(direction),
+                cfg.amplifier_kind,
+                cfg.amplifier_must_be_friendly,
+            );
+            visit(Shot {
+                pair: (a, b),
+                fire_from,
+                direction,
+                amplified,
+            })?;
         }
-        if let Some(opt) = area_option(state, board, side, (a, b), a, reverse, cfg) {
-            options.push(opt);
-        }
-    }
-    options
-}
-
-fn area_option(
-    state: &GameState,
-    board: &Board,
-    side: Side,
-    pair: (Coord, Coord),
-    fire_from: Coord,
-    dir: (i32, i32),
-    cfg: &AreaAbilityRules,
-) -> Option<WaveOption> {
-    let amp_square = fire_from.step(dir);
-    let amplified = is_amplified(
-        state,
-        side,
-        amp_square,
-        cfg.amplifier_kind,
-        cfg.amplifier_must_be_friendly,
-    );
-
-    let targets = area_targets(state, board, side, fire_from, dir, amplified, cfg);
-
-    if targets.is_empty() {
-        None
-    } else {
-        Some(WaveOption {
-            pair,
-            direction: dir,
-            amplified,
-            targets,
-        })
-    }
+        ControlFlow::Continue(())
+    })
 }
 
 /// The eliminable enemies in the fan `for_each_area_coord` walks from
@@ -139,25 +185,42 @@ fn area_targets(
     state: &GameState,
     board: &Board,
     side: Side,
-    origin: Coord,
-    dir: (i32, i32),
-    amplified: bool,
+    shot: &Shot,
     cfg: &AreaAbilityRules,
 ) -> Vec<Coord> {
     let mut targets = Vec::new();
-    for_each_area_coord(origin, dir, amplified, cfg, |coord| {
-        if is_eliminable_enemy(
-            state,
-            board,
-            side,
-            coord,
-            amplified,
-            &cfg.immune_unless_amplified,
-        ) {
-            targets.push(coord);
-        }
-    });
+    for_each_target(state, board, side, shot, cfg, |coord| targets.push(coord));
     targets
+}
+
+/// Calls `visit` with each enemy `shot` would eliminate, in the order its fan
+/// is walked.
+fn for_each_target(
+    state: &GameState,
+    board: &Board,
+    side: Side,
+    shot: &Shot,
+    cfg: &AreaAbilityRules,
+    mut visit: impl FnMut(Coord),
+) {
+    for_each_area_coord(
+        shot.fire_from,
+        shot.direction,
+        shot.amplified,
+        cfg,
+        |coord| {
+            if is_eliminable_enemy(
+                state,
+                board,
+                side,
+                coord,
+                shot.amplified,
+                &cfg.immune_unless_amplified,
+            ) {
+                visit(coord);
+            }
+        },
+    );
 }
 
 /// Calls `visit` with every coordinate of the fan extending outward from

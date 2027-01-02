@@ -1,12 +1,13 @@
 use crate::abilities::{
-    direction_between, eligible_pairs, is_amplified, is_pair_relevant, moved_piece_of_kind_at,
+    direction_between, is_amplified, moved_piece_of_kind_at, relevant_after, SidePieces,
 };
 use crate::board::Board;
 use crate::coord::Coord;
 use crate::mutation::MutationRecorder;
 use crate::piece::{Piece, Side};
-use crate::rules::{RayAbilityRules, Rules};
+use crate::rules::{set_has, RayAbilityRules, Rules};
 use crate::state::GameState;
+use std::ops::ControlFlow;
 
 /// One available fire shot: firing `pair` (in whichever of the two
 /// directions along their shared axis `direction` points) eliminates the
@@ -23,7 +24,7 @@ pub struct FireOption {
 /// anything) moved this turn -- `moved = None` means nothing has moved
 /// yet this turn, in which case every standing pair with a valid target is
 /// offered; otherwise only pairs relevant to the specific move are (see
-/// `abilities::is_pair_relevant` and the amplifying-Void check below).
+/// `abilities::relevant_after` and the amplifying-Void check below).
 pub fn fire_options(
     state: &GameState,
     rules: &Rules,
@@ -31,31 +32,74 @@ pub fn fire_options(
     side: Side,
     moved: Option<Coord>,
 ) -> Vec<FireOption> {
-    let cfg = &rules.abilities.fire;
-    let pairs = eligible_pairs(state, side, &cfg.eligible_kinds, Coord::is_adjacent);
+    let mine = SidePieces::of(state, side);
+    fire_options_after(state, rules, board, &mine, moved.as_slice())
+}
 
+/// [`fire_options`] for all of `moved` at once -- a shot is offered, once, if
+/// any of them makes it relevant -- reading pieces already listed.
+pub(crate) fn fire_options_after(
+    state: &GameState,
+    rules: &Rules,
+    board: &Board,
+    mine: &SidePieces,
+    moved: &[Coord],
+) -> Vec<FireOption> {
     let mut options = Vec::new();
-    for (a, b) in pairs {
+    let _ = try_for_each_option(state, rules, board, mine, moved, |option| {
+        options.push(option);
+        ControlFlow::Continue(())
+    });
+    options
+}
+
+/// Whether [`fire_options_after`] would list anything. It runs the same walk
+/// and stops at the first shot.
+pub(crate) fn has_fire_option(
+    state: &GameState,
+    rules: &Rules,
+    board: &Board,
+    mine: &SidePieces,
+    moved: &[Coord],
+) -> bool {
+    try_for_each_option(state, rules, board, mine, moved, |_| ControlFlow::Break(())).is_break()
+}
+
+/// Calls `visit` with each fire shot in turn, until it breaks.
+fn try_for_each_option(
+    state: &GameState,
+    rules: &Rules,
+    board: &Board,
+    mine: &SidePieces,
+    moved: &[Coord],
+    mut visit: impl FnMut(FireOption) -> ControlFlow<()>,
+) -> ControlFlow<()> {
+    let cfg = &rules.abilities.fire;
+    let side = mine.side();
+    mine.try_for_each_pair(&cfg.eligible_kinds, Coord::is_adjacent, |a, b| {
         let dir = direction_between(a, b);
         let reverse = (-dir.0, -dir.1);
         let amp_forward = b.step(dir);
         let amp_backward = a.step(reverse);
 
-        let relevant = is_pair_relevant(moved, a, b)
-            || moved_piece_of_kind_at(state, moved, cfg.amplifier_kind, amp_forward)
-            || moved_piece_of_kind_at(state, moved, cfg.amplifier_kind, amp_backward);
+        let relevant = relevant_after(moved, |m| {
+            m == a
+                || m == b
+                || moved_piece_of_kind_at(state, m, cfg.amplifier_kind, amp_forward)
+                || moved_piece_of_kind_at(state, m, cfg.amplifier_kind, amp_backward)
+        });
         if !relevant {
-            continue;
+            return ControlFlow::Continue(());
         }
 
-        if let Some(opt) = ray_option(state, board, side, (a, b), b, dir, cfg) {
-            options.push(opt);
+        if let Some(option) = ray_option(state, board, side, (a, b), b, dir, cfg) {
+            visit(option)?;
         }
-        if let Some(opt) = ray_option(state, board, side, (a, b), a, reverse, cfg) {
-            options.push(opt);
+        if let Some(option) = ray_option(state, board, side, (a, b), a, reverse, cfg) {
+            visit(option)?;
         }
-    }
-    options
+        ControlFlow::Continue(())
+    })
 }
 
 /// The single target (if any) a ray fired from `fire_from` in `dir` would
@@ -99,7 +143,7 @@ fn ray_option(
         if occupant.side == side {
             continue;
         }
-        if cfg.blocked_unless_amplified.contains(&occupant.kind) && !amplified {
+        if !amplified && set_has(&cfg.blocked_unless_amplified, occupant.kind) {
             break;
         }
         return Some(FireOption {

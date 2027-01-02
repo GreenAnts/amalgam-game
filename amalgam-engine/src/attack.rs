@@ -2,7 +2,7 @@ use crate::board::Board;
 use crate::coord::{Coord, DIRECTIONS};
 use crate::mutation::MutationRecorder;
 use crate::piece::{Piece, PieceKind, Side};
-use crate::rules::Rules;
+use crate::rules::{set_has, Rules};
 use crate::state::GameState;
 use std::collections::HashSet;
 
@@ -94,7 +94,7 @@ fn attack_targets(
 ) -> Vec<Coord> {
     let mut targets = Vec::new();
 
-    if rules.attack.omni_kinds.contains(&attacker.kind) {
+    if set_has(&rules.attack.omni_kinds, attacker.kind) {
         for &dir in DIRECTIONS.iter() {
             let target = at.step(dir);
             if board.is_on_board(target) && is_enemy(state, attacker.side, target) {
@@ -104,7 +104,7 @@ fn attack_targets(
         return targets;
     }
 
-    if rules.attack.reach_only_same_kind.contains(&attacker.kind) {
+    if set_has(&rules.attack.reach_only_same_kind, attacker.kind) {
         for &dir in DIRECTIONS.iter() {
             let target = at.step(dir);
             if board.is_on_board(target)
@@ -152,7 +152,7 @@ fn matches_kind(state: &GameState, coord: Coord, kind: PieceKind) -> bool {
 
 fn kind_in(state: &GameState, coord: Coord, kinds: &HashSet<PieceKind>) -> bool {
     match state.piece_at(coord) {
-        Some(p) => kinds.contains(&p.kind),
+        Some(p) => set_has(kinds, p.kind),
         None => false,
     }
 }
