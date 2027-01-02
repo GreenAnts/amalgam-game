@@ -92,5 +92,6 @@ Keep `--release` when playing against the bot: a debug build searches many times
 1. In the app, choose "Open Sandbox" on the Dashboard and open the Terminal tab beside the board.
 2. Type `:scenario amalgam-strategy/starts/setup-1.json` (there are setups 1 to 5).
 3. You are Squares and move first. Move on the board, click "End Turn" if your turn is still open, then type `:bot plan`. Up arrow and Enter repeat it. To play Circles, type `:bot plan` first.
+   To take turns back and try something else, type `:checkout N`, where N is how many turns to keep, counting both sides: `:checkout 26` returns Squares to the start of their turn 14. The Undo button does not reach past a `:bot plan`.
 4. When the game ends, type `:history` and copy the lines.
 5. Paste them into a strategy session, with the setup number and which side you were. A game you gave up on is useful too.

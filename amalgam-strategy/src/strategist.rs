@@ -1,7 +1,7 @@
 //! The planning bot as a front end uses it: whole turns, for either side, with
 //! each side's plans remembered from turn to turn.
 
-use amalgam_engine::{Action, Board, GameState, Phase, Rules, Side, TurnStage};
+use amalgam_engine::{Action, Board, GameState, HistoryEntry, Phase, Rules, Side, TurnStage};
 
 use crate::planner::{PlannerBot, PlannerConfig};
 
@@ -22,10 +22,16 @@ pub struct TurnChoice {
 #[derive(Debug, Clone)]
 pub struct Strategist {
     search: u32,
-    sides: [Option<PlannerBot>; 2],
-    /// How long the history was when last asked, to notice another game.
-    seen: usize,
+    sides: Sides,
+    /// The history when last asked.
+    line: Vec<HistoryEntry>,
+    /// What the bots remembered before each question along that history, so
+    /// that going back rewinds them too and the same line gets the same
+    /// replies. Each entry is (history length, memory).
+    past: Vec<(usize, Sides)>,
 }
+
+type Sides = [Option<PlannerBot>; 2];
 
 impl Default for Strategist {
     fn default() -> Self {
@@ -38,8 +44,31 @@ impl Strategist {
         Strategist {
             search,
             sides: [None, None],
-            seen: 0,
+            line: Vec::new(),
+            past: Vec::new(),
         }
+    }
+
+    /// Unless `history` goes further along the line followed so far, takes
+    /// back what was remembered since the two parted (an earlier turn, the
+    /// same turn again, or another game). Then notes the question about to be
+    /// answered.
+    fn rewind_to(&mut self, history: &[HistoryEntry]) {
+        let further = history.len() > self.line.len() && history.starts_with(&self.line);
+        if !further {
+            let shared = self
+                .line
+                .iter()
+                .zip(history)
+                .take_while(|(a, b)| a == b)
+                .count();
+            if let Some(first) = self.past.iter().position(|(at, _)| *at >= shared) {
+                self.sides = self.past[first].1.clone();
+                self.past.truncate(first);
+            }
+        }
+        self.past.push((history.len(), self.sides.clone()));
+        self.line = history.to_vec();
     }
 
     /// The turn for the side to move in `state`. It plays whole turns only, so
@@ -48,12 +77,7 @@ impl Strategist {
         if state.phase() != Phase::Playing || state.turn().stage != TurnStage::Start {
             return TurnChoice::default();
         }
-        // A shorter history means another game, or a rewind: the old plans
-        // are not about this position.
-        if state.history().len() < self.seen {
-            self.sides = [None, None];
-        }
-        self.seen = state.history().len();
+        self.rewind_to(state.history());
         let side = state.current_side();
         let slot = match side {
             Side::Square => 0,
